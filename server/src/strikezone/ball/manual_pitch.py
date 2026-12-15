@@ -8,7 +8,7 @@ def inside(xy, box):
     return box[0] <= xy[0] <= box[2] and box[1] <= xy[1] <= box[3]
 
 
-def track_manual_pitch(rows, trigger_frame, pitcher_box, plate_region, fps=30, width=1080, acquisition_seconds=2, defer_endpoint=False):
+def track_manual_pitch(rows, trigger_frame, pitcher_box, plate_region, fps=30, width=1080, acquisition_seconds=2, defer_endpoint=False, *, window_seconds=4):
     """Offline experiment: one manual arm, fixed origin, observed ball flight.
 
     Player poses are deliberately absent from this API. A missing endpoint stays
@@ -19,7 +19,7 @@ def track_manual_pitch(rows, trigger_frame, pitcher_box, plate_region, fps=30, w
         raise ValueError('Invalid calibration')
     if any(b[0]>=b[2] or b[1]>=b[3] for b in (pitcher_box,plate_region)):
         raise ValueError('Degenerate calibration')
-    rows=[r for r in rows if trigger_frame<=r['frame_index']<trigger_frame+round(4*fps)]
+    rows=[r for r in rows if trigger_frame<=r['frame_index']<trigger_frame+round(window_seconds*fps)]
     cfg=Config(fps=fps,min_speed=2*width/1080*30/fps,min_travel=max(15,20*width/1080))
     tracks=link(rows,cfg); eligible=[]
     target=np.array([(plate_region[0]+plate_region[2])/2,(plate_region[1]+plate_region[3])/2])

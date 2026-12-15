@@ -1,4 +1,5 @@
 """Local offline video pipeline. Model paths and annotations are caller supplied."""
+from copy import deepcopy
 import json
 import math
 import subprocess
@@ -12,9 +13,14 @@ from strikezone.ball.manual_pitch import track_manual_pitch
 from strikezone.ball.masking import measure_ball_mask
 from strikezone.ball.blur_size import perpendicular_width
 from strikezone.ball.track_filter import filter_track
-from strikezone.judgment.receiver_reference import prioritized_reference_call
+from strikezone.ball.learned_trajectory import Config as LinkConfig
+from strikezone.judgment.receiver_reference import distance_box, prioritized_reference_call
 from strikezone.judgment.pose_session import PoseZoneSession
 from strikezone.plate.homography import fit_plate, summary as plate_summary
+
+# One pitch per clip. Allow the entire 4.5 s phone buffer plus recording slack.
+FIRST_FRAME_SECONDS = 6
+RECENT_BALL_SECONDS = 2.5
 
 PLATE_REASONS={'invalid_points':'꼭짓점 좌표 형식이 잘못되었습니다.','point_outside_image':'꼭짓점이 영상 밖에 있습니다.',
                'front_corners_reversed':'앞변 왼쪽 점을 먼저 찍으세요.','front_edge_too_small':'홈플레이트 앞변이 너무 작습니다.',
@@ -71,7 +77,9 @@ def validate_config(config, meta):
         raise ValueError('홈플레이트 좌우 두 점을 지정하세요.')
     if abs(points[0][0]-points[1][0])<5:raise ValueError('홈플레이트 폭이 너무 작습니다.')
     f=config.get('trigger_frame')
-    if type(f) is not int or not 1<=f<n-2:raise ValueError('영상 안의 투구 시작 프레임을 선택하세요.')
+    first_frame = config.get('trigger_source') == 'first_frame'
+    if type(f) is not int or not (0 <= f < n-2) or first_frame != (f == 0):
+        raise ValueError('영상 안의 투구 시작 프레임을 선택하세요.')
     ref=config.get('reference_frame')
     if ref is not None and (type(ref) is not int or not max(0,f-round(5*meta['fps']))<=ref<f):raise ValueError('준비 자세 기준은 투구 시작 전 5초 이내 프레임으로 선택하세요.')
     for key in ('batter_roi','pitcher_roi'):
@@ -82,28 +90,190 @@ def validate_config(config, meta):
     if fallback is not None and (len(fallback)!=2 or not all(type(v) in (int,float) and math.isfinite(v) for v in fallback) or not 0<=fallback[0]<fallback[1]<h):raise ValueError('대체 존 높이 범위 오류')
 
 
+def plate_geometry(points):
+    left, right = sorted(points, key=lambda p: p[0])
+    return left[0], right[0], (left[1] + right[1]) / 2
+
+
+def input_crops(w, h, plate):
+    """Share the exact inference geometry between startup and a real pitch."""
+    left, right, py = plate
+    pw = right - left
+    ball_top = max(0, int(py - 16 * pw)) if h > w else 0
+    pose = (max(0, int(left - 5 * pw)), max(0, int(py - 12 * pw)),
+            min(w, int(right + 5 * pw)), min(h, int(py + 2 * pw)))
+    return ball_top, pose
+
+
+def recent_arrival(result, first, stop):
+    """Only finish early for a supported incoming flight, away from the cut."""
+    if result.get('decision_source') != 'observed_arrival' or result.get('preview') not in (
+            'STRIKE_ESTIMATE', 'BALL_ESTIMATE'):
+        return False
+    pos = result.get('position') or {}
+    event = result.get('event') or {}
+    region = result.get('receiver_region')
+    if (not region or pos.get('source') not in ('observed', 'interpolated')
+            or not first <= pos['frame_index'] <= event.get('confirmed_at', -1) < stop
+            or distance_box(pos['center_xy'], region) > 0
+            or result['track_filter'].get('continuity_loss')):
+        return False
+    points = [p for p in result['track'] if p.get('observed', True)
+              and not p.get('source_frame_repeated') and p['frame_index'] <= pos['frame_index']]
+    # Near the cut an earlier observation could still link into this track.
+    # A ball seen only at the receiver could instead be a return throw.
+    return (len(points) >= 5
+            and result['input_track'][0]['frame_index'] - first > LinkConfig.max_gap
+            and distance_box(points[0]['center_xy'], region) > 0)
+
+
 class VideoPipeline:
     def __init__(self, pose_model, ball_model, ffmpeg, device='cpu'):
+        self.desktop = None
         from ultralytics import YOLO
         self.pose=PoseDetector(pose_model,device,960)
         self.ball=YOLO(str(ball_model));self.device=device;self.ffmpeg=str(ffmpeg)
 
-    def run(self, source, config, output, progress=lambda value:None, cached_track=None, cached_detections=None):
+    @classmethod
+    def for_desktop(cls, engine, ffmpeg):
+        pipeline = cls.__new__(cls)
+        pipeline.desktop = engine
+        pipeline.ffmpeg = str(ffmpeg)
+        return pipeline
+
+    def ball_boxes(self, frames):
+        if self.desktop is not None:
+            yield from self.desktop.detect_balls(frames)
+            return
+        predictions = self.ball.predict(frames, imgsz=1280, conf=.08, classes=[2], device=self.device, verbose=False)
+        for pred in predictions:
+            yield zip(pred.boxes.xyxy.cpu().tolist(), pred.boxes.conf.cpu().tolist())
+
+    def detect_flight(self, images, trigger, stop, meta, config, plate, zone_top, progress,
+                      *, suffix=None, label='공 검출'):
+        w,h,fps=meta['width'],meta['height'],meta['fps']
+        left,right,py=plate
+        pw=right-left
+        detections=[]
+        # Remove mostly empty sky in portrait clips. Restore original coordinates.
+        ball_top, _ = input_crops(w, h, plate)
+        for begin in range(trigger,stop,8):
+            inds=list(range(begin,min(stop,begin+8)))
+            predictions=self.ball_boxes([images[f][ball_top:] for f in inds])
+            for f,pred in zip(inds,predictions):
+                candidates=[]
+                for box,conf in pred:
+                    l,t,r,b=box
+                    t+=ball_top;b+=ball_top;box=[l,t,r,b]
+                    if max(r-l,b-t)<=max(w,h)*.08:
+                        candidates.append(dict(center_xy=[(l+r)/2,(t+b)/2],bbox_xyxy=box,confidence=conf))
+                detections.append(dict(frame_index=f,candidates=candidates))
+            progress(f'{label} {min(stop,begin+8)-trigger}/{stop-trigger}')
+        if suffix:
+            detections.extend(suffix)
+        pitcher=config.get('pitcher_roi') or [0,0,w,h]
+        region=[left-pw,zone_top-pw,right+pw,py+pw]
+        first=config.get('trigger_source')=='first_frame'
+        flight=track_manual_pitch(detections,trigger,pitcher,region,fps,w,
+                                  acquisition_seconds=FIRST_FRAME_SECONDS if first else 3,
+                                  window_seconds=FIRST_FRAME_SECONDS if first else 4,defer_endpoint=True)
+        return flight['track'],detections
+
+    def run(self, source, config, output, progress=lambda value:None, cached_track=None, cached_detections=None, *, on_decision=None):
         source=Path(source);output=Path(output);output.mkdir(parents=True,exist_ok=True)
         meta=metadata(source);calibration=resolve_plate(config,meta);validate_config(config,meta)
         (output/'config.json').write_text(json.dumps(config,indent=2),encoding='utf8')
-        w,h,fps=meta['width'],meta['height'],meta['fps'];trigger=config['trigger_frame']
-        start=max(0,trigger-round(2*fps));stop=min(meta['frames'],trigger+round(4*fps))
+        fps=meta['fps'];trigger=config['trigger_frame']
+        first=config.get('trigger_source')=='first_frame'
+        start=max(0,trigger-round(2*fps));stop=min(meta['frames'],trigger+round((FIRST_FRAME_SECONDS if first else 4)*fps))
         if config.get('reference_frame') is not None:start=min(start,config['reference_frame'])
         images=read_video_frames(source,start,stop)
-        points=sorted(config['plate_points'],key=lambda p:p[0]);left,right=points[0][0],points[1][0];pw=right-left;py=sum(p[1] for p in points)/2
-        crop=[max(0,int(left-5*pw)),max(0,int(py-12*pw)),min(w,int(right+5*pw)),min(h,int(py+2*pw))]
-        selector=BatterSelector();session=PoseZoneSession([left,right],fps,config.get('manual_height'),relaxed=True,fallback_height=config.get('fallback_height'))
+        points=sorted(config['plate_points'],key=lambda p:p[0])
+        plate = plate_geometry(points)
+        left, right, py = plate
+        pose_cache = {}
+        mode = 'full'
+        result = None
+        track, detections = [], []
+        if cached_track is not None:
+            mode = 'cached'
+            track=[p for p in cached_track if trigger<=p['frame_index']<stop]
+            detections=cached_detections or []
+        elif first:
+            # Space ends a live buffer near the catch. Uploads have no such timing guarantee.
+            buffered = self.desktop is not None and (config.get('source') == 'phone' or 'practice' in config)
+            cut = max(trigger, stop - max(1, round(RECENT_BALL_SECONDS * fps))) if buffered else trigger
+            rough_top = py - 3 * (right - left)
+            track, detections = self.detect_flight(
+                images, cut, stop, meta, config, plate, rough_top, progress,
+                label='최근 2.5초 공 검출' if cut > trigger else '공 검출')
+            if cut > trigger:
+                if track:
+                    result, _ = self._evaluate(images, meta, config, start, stop, plate, track,
+                                               detections, pose_cache, progress)
+                if result and recent_arrival(result, cut, stop):
+                    mode = 'recent'
+                else:
+                    mode = 'expanded'
+                    progress('궤적 확인을 위해 앞 구간을 추가 분석해요.')
+                    track, detections = self.detect_flight(
+                        images, trigger, cut, meta, config, plate, rough_top, progress,
+                        suffix=detections, label='앞 구간 공 검출')
+                    result = None
+        if result is None:
+            result, detections = self._evaluate(images, meta, config, start, stop, plate, track,
+                                                detections, pose_cache, progress,
+                                                detect_after_pose=not first and cached_track is None)
+        result['ball_search'] = dict(mode=mode, detected_frames=len(detections) if mode != 'cached' else 0,
+                                     first_frame=detections[0]['frame_index'] if detections else None)
+        result['plate_calibration']=plate_summary(calibration) if calibration else None
+        result['track_source']='cached_reviewed_track' if cached_track is not None else 'fresh_model_detection'
+        if self.desktop is not None:
+            result['inference'] = self.desktop.status()
+        if on_decision is not None:
+            on_decision(result)
+        (output/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf8')
+        (output/'detections.json').write_text(json.dumps(detections),encoding='utf8')
+        self.render(images,result['pose_frames'],result['zone_frames'],result['track'],result,points,output,progress,calibration)
+        return result
+
+    def _evaluate(self, images, meta, config, start, stop, plate, track, detections, pose_cache,
+                  progress, *, detect_after_pose=False):
+        """Rebuild stance state if the expanded track changes the time of approach."""
+        w,h,fps=meta['width'],meta['height'],meta['fps']
+        trigger=config['trigger_frame']
+        first=config.get('trigger_source')=='first_frame'
+        left, right, py = plate
+        pw = right - left
+        _, crop = input_crops(w, h, plate)
+        selector = BatterSelector()
+        session = PoseZoneSession(
+            [left, right], fps, config.get('manual_height'), relaxed=True,
+            fallback_height=config.get('fallback_height'),
+            estimate_from_plate_y=py if first and self.desktop is not None else None)
+        sizes=[]
+        pose_end=trigger
+        freeze_reason='pitch_start'
+        if first:
+            # Sample posture from F0 and look for the last stable stance until
+            # sustained motion or the ball's closest approach, whichever comes first.
+            pose_end=stop-1
+            freeze_reason='clip_end'
+            if track:
+                target=((left+right)/2,py-1.5*pw)
+                closest=min(track,key=lambda p:math.dist(p['center_xy'],target))
+                pose_end=max(1,closest['frame_index'])
+                freeze_reason='ball_approach'
+            if config.get('manual_height') is not None:pose_end=1
         poses={};states={};sample_every=max(1,round(fps/10))
         for f in range(start,stop):
-            if f==trigger:session.freeze(f)
-            if f<trigger and ((f-start)%sample_every==0 or f==config.get('reference_frame')) and config.get('manual_height') is None:
-                x,y,r,b=crop;people=self.pose.predict(images[f][y:b,x:r])
+            if f==pose_end and not session.frozen:session.freeze(f,reason=freeze_reason)
+            if f<pose_end and not session.frozen and ((f-start)%sample_every==0 or f==config.get('reference_frame')) and config.get('manual_height') is None:
+                x,y,r,b=crop
+                frame = images[f][y:b,x:r]
+                if f not in pose_cache:
+                    pose_cache[f] = self.desktop.detect('pose', frame) if self.desktop is not None else self.pose.predict(frame)
+                people = deepcopy(pose_cache[f])  # Coordinate restoration mutates the model output.
                 restored=[]
                 for person in people:
                     bb=person['bbox_xyxy'];person['bbox_xyxy']=[bb[0]+x,bb[1]+y,bb[2]+x,bb[3]+y]
@@ -116,35 +286,22 @@ class VideoPipeline:
                 if candidate:pose['motion_keypoints']=candidate['keypoints']
                 poses[f]=dict(pose=pose,selection=selected)
                 session.update(f,pose,selected['batter_id'],explicit_reference=f==config.get('reference_frame'))
-            elif f<trigger and config.get('manual_height') is not None:
+                if first and session.lock_reason=='sustained_pose_motion':
+                    session.freeze(f)
+            elif f<pose_end and config.get('manual_height') is not None:
                 session.update(f,{},None)
             states[f]=session.snapshot()
             if (f-start)%max(1,round(fps))==0:progress(f'타자 자세 분석 {f-start}/{stop-start}')
-        zone=session.snapshot()['zone'];detections=[];track=[];sizes=[]
+        final_state = session.snapshot()
+        zone = final_state['zone']
+        if final_state['height_source'] == 'plate_estimate':
+            # Static geometry applies from frame zero, including the poster before pose freeze.
+            states = {f: final_state for f in states}
         if zone is None:
             result=dict(preview='UNJUDGEABLE',reason='missing_stable_stance',position=None,decision_source='unavailable',zone=None,confidence='low',confirmed_plate_crossing=False)
         else:
-            if cached_track is None:
-                # Remove mostly empty sky in portrait clips without narrowing
-                # the horizontal flight corridor. Restore original coordinates.
-                ball_top=max(0,int(py-16*pw)) if h>w else 0
-                for begin in range(trigger,stop,8):
-                    inds=list(range(begin,min(stop,begin+8)))
-                    predictions=self.ball.predict([images[f][ball_top:] for f in inds],imgsz=1280,conf=.08,classes=[2],device=self.device,verbose=False)
-                    for f,pred in zip(inds,predictions):
-                        candidates=[]
-                        for box,conf in zip(pred.boxes.xyxy.cpu().tolist(),pred.boxes.conf.cpu().tolist()):
-                            l,t,r,b=box
-                            t+=ball_top;b+=ball_top;box=[l,t,r,b]
-                            if max(r-l,b-t)<=max(w,h)*.08:candidates.append(dict(center_xy=[(l+r)/2,(t+b)/2],bbox_xyxy=box,confidence=conf))
-                        detections.append(dict(frame_index=f,candidates=candidates))
-                    progress(f'공 검출 {min(stop,begin+8)-trigger}/{stop-trigger}')
-                pitcher=config.get('pitcher_roi') or [0,0,w,h]
-                region=[left-pw,zone[1]-pw,right+pw,py+pw]
-                track=track_manual_pitch(detections,trigger,pitcher,region,fps,w,acquisition_seconds=3,defer_endpoint=True)['track']
-            else:
-                track=[p for p in cached_track if trigger<=p['frame_index']<stop]
-                detections=cached_detections or []
+            if detect_after_pose:
+                track,detections=self.detect_flight(images,trigger,stop,meta,config,(left,right,py),zone[1],progress)
             original_track=track
             for i,p in enumerate(track):
                 f=p['frame_index'];x,y=map(round,p['center_xy']);patch=images[f][y-32:y+32,x-32:x+32];size=None;size_reason='invalid_patch_or_missing_box'
@@ -159,16 +316,17 @@ class VideoPipeline:
                     else:size_reason='insufficient_background_frames'
                 sizes.append(dict(frame=f,perpendicular_px=size,repeated=p.get('source_frame_repeated',False),reason=size_reason))
             result=prioritized_reference_call(track,zone,fps,detections=detections or None,end_frame=stop,size_rows=sizes,image_size=(w,h))
+            if final_state['height_source'] == 'plate_estimate':
+                result['confidence'] = 'low'
+                result.setdefault('warnings', []).append('zone_estimated_from_plate_width')
             track=filter_track(original_track,fps)['track']
             result['input_track']=original_track
-        result['plate_calibration']=plate_summary(calibration) if calibration else None
-        result.update(zone_session=session.snapshot(),metadata=meta,trigger_frame=trigger,clip_start_frame=start,clip_end_frame=stop,
-                      track=track,pose_frames=poses,zone_frames=states,track_source='cached_reviewed_track' if cached_track is not None else 'fresh_model_detection',
-                      manual_pitch_start=True,frame_read_mode='sequential_decode',selection_mode='manual_batter_roi' if config.get('batter_roi') else 'auto_heuristic',size_measurements=sizes)
-        (output/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf8')
-        (output/'detections.json').write_text(json.dumps(detections),encoding='utf8')
-        self.render(images,poses,states,track,result,points,output,progress,calibration)
-        return result
+        result.update(zone_session=final_state,metadata=meta,trigger_frame=trigger,clip_start_frame=start,clip_end_frame=stop,
+                      track=track,pose_frames=poses,zone_frames=states,
+                      trigger_source=config.get('trigger_source','manual'),
+                      manual_pitch_start=not first and config.get('trigger_source') != 'pitcher_motion',
+                      frame_read_mode='sequential_decode',selection_mode='manual_batter_roi' if config.get('batter_roi') else 'auto_heuristic',size_measurements=sizes)
+        return result, detections
 
     def render(self,images,poses,states,track,result,plate,output,progress,calibration=None):
         fps=result['metadata']['fps'];writer=cv2.VideoWriter(str(output/'render-temp.mp4'),cv2.VideoWriter_fourcc(*'mp4v'),fps,(1280,800))
@@ -218,7 +376,8 @@ class VideoPipeline:
                 cv2.imencode('.jpg',canvas)[1].tofile(str(output/'poster.jpg'));poster_done=True
             writer.write(canvas)
         writer.release();progress('결과 영상 인코딩')
-        subprocess.run([self.ffmpeg,'-y','-loglevel','error','-i',str(output/'render-temp.mp4'),'-an','-c:v','libx264','-preset','veryfast','-crf','22','-pix_fmt','yuv420p','-movflags','+faststart',str(output/'analysis.mp4')],check=True)
+        subprocess.run([self.ffmpeg,'-y','-loglevel','error','-i',str(output/'render-temp.mp4'),'-an','-c:v','libx264','-preset','veryfast','-crf','22','-pix_fmt','yuv420p','-movflags','+faststart',str(output/'analysis.mp4')],
+                       check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         cap=cv2.VideoCapture(str(output/'analysis.mp4'));count=0
         while cap.read()[0]:count+=1
         cap.release()

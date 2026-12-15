@@ -16,6 +16,14 @@ class RelaxedTests(unittest.TestCase):
         s=PoseZoneSession([10,30],30,relaxed=True,fallback_height=[20,90])
         self.assertEqual(s.freeze(10)['height_source'],'manual_fallback')
         self.assertIsNone(PoseZoneSession([10,30],30,relaxed=True).freeze(10)['zone'])
+    def test_plate_estimate_never_overrides_pose_median_or_explicit_reference(self):
+        s=PoseZoneSession([10,30],30,relaxed=True,estimate_from_plate_y=100)
+        s.update(0,pose(),'a');s.update(3,pose(),'a')
+        self.assertEqual(s.freeze(10)['height_source'],'pose_median')
+        self.assertEqual(s.zone,[10,30,30,80])
+        s=PoseZoneSession([10,30],30,relaxed=True,estimate_from_plate_y=100)
+        s.update(0,{},None,explicit_reference=True)
+        self.assertIsNone(s.freeze(10)['zone'])
     def test_median_never_mixes_identities(self):
         s=PoseZoneSession([10,30],30,relaxed=True,fallback_height=[20,90])
         s.update(0,pose(),'a');s.update(3,pose(),'b')
