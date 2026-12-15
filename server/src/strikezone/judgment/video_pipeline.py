@@ -246,7 +246,11 @@ class VideoPipeline:
         left, right, py = plate
         pw = right - left
         _, crop = input_crops(w, h, plate)
-        selector=BatterSelector();session=PoseZoneSession([left,right],fps,config.get('manual_height'),relaxed=True,fallback_height=config.get('fallback_height'))
+        selector = BatterSelector()
+        session = PoseZoneSession(
+            [left, right], fps, config.get('manual_height'), relaxed=True,
+            fallback_height=config.get('fallback_height'),
+            estimate_from_plate_y=py if first and self.desktop is not None else None)
         sizes=[]
         pose_end=trigger
         freeze_reason='pitch_start'
@@ -288,7 +292,11 @@ class VideoPipeline:
                 session.update(f,{},None)
             states[f]=session.snapshot()
             if (f-start)%max(1,round(fps))==0:progress(f'타자 자세 분석 {f-start}/{stop-start}')
-        zone=session.snapshot()['zone']
+        final_state = session.snapshot()
+        zone = final_state['zone']
+        if final_state['height_source'] == 'plate_estimate':
+            # Static geometry applies from frame zero, including the poster before pose freeze.
+            states = {f: final_state for f in states}
         if zone is None:
             result=dict(preview='UNJUDGEABLE',reason='missing_stable_stance',position=None,decision_source='unavailable',zone=None,confidence='low',confirmed_plate_crossing=False)
         else:
@@ -308,9 +316,12 @@ class VideoPipeline:
                     else:size_reason='insufficient_background_frames'
                 sizes.append(dict(frame=f,perpendicular_px=size,repeated=p.get('source_frame_repeated',False),reason=size_reason))
             result=prioritized_reference_call(track,zone,fps,detections=detections or None,end_frame=stop,size_rows=sizes,image_size=(w,h))
+            if final_state['height_source'] == 'plate_estimate':
+                result['confidence'] = 'low'
+                result.setdefault('warnings', []).append('zone_estimated_from_plate_width')
             track=filter_track(original_track,fps)['track']
             result['input_track']=original_track
-        result.update(zone_session=session.snapshot(),metadata=meta,trigger_frame=trigger,clip_start_frame=start,clip_end_frame=stop,
+        result.update(zone_session=final_state,metadata=meta,trigger_frame=trigger,clip_start_frame=start,clip_end_frame=stop,
                       track=track,pose_frames=poses,zone_frames=states,
                       trigger_source=config.get('trigger_source','manual'),
                       manual_pitch_start=not first and config.get('trigger_source') != 'pitcher_motion',

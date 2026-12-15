@@ -6,6 +6,7 @@ import {
   locationName,
   relativePoint,
   samplePitch,
+  usesPlateEstimate,
   zonePlot,
 } from '../ui/demo/visualization.js';
 
@@ -14,6 +15,17 @@ const record = {
   zone_session: { zone: [100, 200, 200, 400] },
   position: { source: 'observed', center_xy: [150, 300] },
 };
+
+test('Plate estimates are marked on new results and reopened records only when a zone exists', () => {
+  const zone = record.zone_session.zone;
+  const session = { height_source: 'plate_estimate' };
+  assert.equal(usesPlateEstimate({ zone, zone_session: session }), true);
+  assert.equal(usesPlateEstimate({ zone_session: { ...session, zone } }), true);
+  for (const height_source of ['batter_pose', 'pose_median', 'manual', 'manual_fallback', undefined])
+    assert.equal(usesPlateEstimate({ zone, zone_session: { height_source } }), false);
+  assert.equal(usesPlateEstimate({ zone_session: session }), false);
+  assert.equal(usesPlateEstimate(null), false);
+});
 
 test('History and full results share a normalized position for any frame size', () => {
   assert.deepEqual(relativePoint(record), [0.5, 0.5]);

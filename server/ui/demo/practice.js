@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 import { createUmpire } from './umpire.js';
-import { tone, zonePlot, locationName } from './visualization.js';
+import { tone, zonePlot, locationName, usesPlateEstimate } from './visualization.js';
 
 const $ = (id) => document.getElementById(id);
 for (const el of document.querySelectorAll('[data-icon]')) el.outerHTML = icon(el.dataset.icon);
@@ -219,6 +219,7 @@ function result(data, elapsed, clip) {
   $('verdict').dataset.tone = kind;
   $('elapsed').textContent = (elapsed / 1000).toFixed(2) + '초';
   $('position').textContent = locationName(data);
+  if (usesPlateEstimate(data)) $('position').textContent += ' · 추정 존';
   $('zone').innerHTML = zonePlot([data]);
   $('detail').textContent = kind === 'unknown'
     ? (/[가-힣]/.test(data.reason) ? data.reason : '공의 궤적이나 존을 확인하기 어려워요.')

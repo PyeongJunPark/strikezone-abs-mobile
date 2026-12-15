@@ -4,6 +4,7 @@ export const tone = (r) => (r?.preview === strike ? 'strike' : r?.preview === ba
 export const call = (r) => ({ strike: 'STRIKE', ball: 'BALL', unknown: '판단 불가' })[tone(r)];
 export const sequence = (n) => String(n).padStart(2, '0');
 export const zoneOf = (r) => r?.zone ?? r?.zone_session?.zone;
+export const usesPlateEstimate = (r) => Boolean(zoneOf(r) && r.zone_session?.height_source === 'plate_estimate');
 
 // All marks use the original, upright frame, never the letterboxed result video.
 export function relativePoint(r) {

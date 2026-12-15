@@ -67,12 +67,39 @@ class RecentBallTests(unittest.TestCase):
 
     def test_clear_arrival_uses_only_75_ball_frames_and_original_pose_and_replay(self):
         frames, result = self.run_clip(flight=range(112, 125))
+        self.assertEqual(result['zone_session']['height_source'], 'manual_fallback')
+        self.assertEqual(result['zone'], [90, 30, 110, 80])
         self.assertEqual(frames, list(range(60, 135)))
         self.assertEqual(result['ball_search']['mode'], 'recent')
         self.assertEqual(result['ball_search']['detected_frames'], 75)
         self.assertEqual(result['ball_search']['first_frame'], 60)
         self.assertEqual(result['position']['frame_index'], 124)
         self.assertEqual(result['preview'], 'STRIKE_ESTIMATE')
+
+    def test_no_batter_uses_plate_from_first_replay_frame_and_keeps_ball_decision(self):
+        for y, call in ((100, 'STRIKE_ESTIMATE'), (78, 'BALL_ESTIMATE')):
+            with self.subTest(y=y):
+                frames, result = self.run_clip(flight=range(112, 125), fallback_height=None,
+                                               plate_points=[[110, y+1], [90, y-1]])
+                self.assertEqual(frames, list(range(60, 135)))
+                self.assertEqual(result['preview'], call)
+                self.assertEqual(result['zone'], [90, y-50, 110, y-20])
+                state = result['zone_session']
+                self.assertEqual((state['height_source'], state['lock_reason']),
+                                 ('plate_estimate', 'plate_width_fallback'))
+                self.assertIsNone(state['reference_frame'])
+                self.assertTrue(all(s['zone'] == result['zone'] for s in result['zone_frames'].values()))
+                self.assertIn('zone_estimated_from_plate_width', result['warnings'])
+                self.assertEqual(result['confidence'], 'low')
+
+    def test_no_ball_never_becomes_a_call_and_offscreen_estimate_is_rejected(self):
+        _, result = self.run_clip(fallback_height=None, plate_points=[[85, 105], [115, 105]])
+        self.assertEqual(result['zone'], [85, 30, 115, 75])
+        self.assertEqual(result['ball_search']['mode'], 'expanded')
+        self.assertEqual((result['preview'], result['reason']), ('UNJUDGEABLE', 'no_ball_observations'))
+        _, result = self.run_clip(fallback_height=None, plate_points=[[85, 70], [115, 70]])
+        self.assertIsNone(result['zone'])
+        self.assertEqual((result['preview'], result['reason']), ('UNJUDGEABLE', 'missing_stable_stance'))
 
     def test_phone_and_practice_use_forward_suffix_then_only_missing_prefix(self):
         for source in (dict(source='phone'), dict(source=None, practice={})):

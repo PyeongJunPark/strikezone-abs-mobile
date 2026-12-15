@@ -98,8 +98,8 @@ def run_check(port, phone_port, output):
     api('/api/plate-memory', json.dumps(plate).encode())
     if api('/api/plate-memory') != plate:
         raise RuntimeError('홈플레이트 저장 정보 불일치')
-    config = dict(id=clip['id'], trigger_frame=0, trigger_source='first_frame', plate_points=plate['plate_points'],
-                  fallback_height=[50, 120])
+    # A synthetic clip without a batter must work with just the saved plate.
+    config = dict(id=clip['id'], trigger_frame=0, trigger_source='first_frame', plate_points=plate['plate_points'])
     job = api('/api/analyze', json.dumps(config).encode())['job']
     deadline = time.monotonic() + 180
     while True:
@@ -116,7 +116,9 @@ def run_check(port, phone_port, output):
     result = api(f'/media/{job}/result.json')
     validation = json.loads((output / job / 'validation.json').read_text(encoding='utf-8'))
     if (validation['decoded_frames'] != 7 or validation['expected_frames'] != 7
-            or result['track_source'] != 'fresh_model_detection' or result['zone'] is None
+            or result['track_source'] != 'fresh_model_detection' or result['zone'] != [140, 45, 180, 105]
+            or result['zone_session']['height_source'] != 'plate_estimate'
+            or result['zone_frames']['0']['zone'] != result['zone']
             or result['trigger_frame'] != 0 or result['manual_pitch_start']
             or not any(item['id'] == job and item['preview'] == result['preview']
                        for item in api('/api/history'))):
@@ -127,5 +129,6 @@ def run_check(port, phone_port, output):
     if not all(inference['executed'].get(task) for task in ('pose', 'ball')):
         raise RuntimeError('두 모델의 실제 실행 장치를 확인하지 못했습니다.')
     return dict(capture_bytes=clip['bytes'], decoded_frames=7, preview=result['preview'], history=True,
-                plate_memory=True, trigger_frame=result['trigger_frame'], voice_seconds=_check_calls(port),
+                plate_memory=True, zone_source=result['zone_session']['height_source'], zone=result['zone'],
+                trigger_frame=result['trigger_frame'], voice_seconds=_check_calls(port),
                 inference=inference)

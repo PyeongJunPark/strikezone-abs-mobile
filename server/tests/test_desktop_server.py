@@ -130,7 +130,9 @@ class DesktopServerTests(unittest.TestCase):
         (self.root / uid).mkdir()
         (self.root / uid / 'upload.mp4').touch()
         config = dict(id=uid, plate_points=[[80, 80], [105, 80]], trigger_frame=4)
-        result = dict(preview='STRIKE_ESTIMATE', reason='test', zone=None, position=None, zone_session={})
+        zone = [80, 17.5, 105, 55]
+        result = dict(preview='STRIKE_ESTIMATE', reason='test', zone=zone, position=None,
+                      zone_session=dict(height_source='plate_estimate', zone=zone))
         encoding, release = Event(), Event()
 
         def render(source, data, folder, progress, *, on_decision):
@@ -154,6 +156,7 @@ class DesktopServerTests(unittest.TestCase):
                 state = json.loads(self.request(path)[1])
                 self.assertEqual(state['status'], 'running')
                 self.assertEqual(state['preview'], result['preview'])
+                self.assertEqual(state['zone_session'], result['zone_session'])
                 self.assertEqual(state['message'], '결과 영상 인코딩')
                 self.assertTrue(self.server.is_busy())
                 self.assertEqual(json.loads(self.request('/api/history')[1]), [])
@@ -164,7 +167,9 @@ class DesktopServerTests(unittest.TestCase):
             self.assertGreater(done['revision'], state['revision'])
             self.assertEqual(done['status'], 'done')
             self.assertEqual(done['preview'], result['preview'])
-            self.assertEqual(json.loads(self.request('/api/history')[1])[0]['id'], job)
+            entry = json.loads(self.request('/api/history')[1])[0]
+            self.assertEqual(entry['id'], job)
+            self.assertEqual(entry['zone_session'], result['zone_session'])
             self.assertEqual(self.request(f'/media/{job}/analysis.mp4')[1], b'video')
 
 

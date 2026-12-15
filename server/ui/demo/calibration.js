@@ -238,12 +238,13 @@ function markup() {
         <div id="cal-extra">
         ${desktop ? '<p class="cal-optional">선택 사항</p>' : ''}
         <div class="cal-tools">${toolButton('pitcher')}${toolButton('batter')}${toolButton('height')}</div>
-        <label class="cal-toggle"><input type="checkbox" id="cal-manual">타자 없음 · 수동 존 높이 사용</label>
+        <label class="cal-toggle"><input type="checkbox" id="cal-manual">${desktop ? '직접 지정한 존 높이로 고정' : '타자 없음 · 수동 존 높이 사용'}</label>
         </div>
       </div>
       <div id="cal-plate-guide" class="cal-section" hidden>
         <h2>고정 카메라 설정</h2>
         <p>홈플레이트의 투수 쪽 모서리 두 곳을 찍으세요. 작게 보이면 마우스 휠로 확대할 수 있어요.</p>
+        <p>타자 자세를 확인할 수 없고 지정한 높이도 없으면 앞변 너비로 존 높이를 추정해요.</p>
         <p>저장하면 다음 투구부터 같은 위치를 사용해요. 이 화면에서는 판정하지 않아요.</p>
       </div>
       <div class="cal-section" ${desktop ? 'hidden' : ''}>

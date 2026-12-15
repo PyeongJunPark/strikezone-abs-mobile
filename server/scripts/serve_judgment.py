@@ -180,7 +180,8 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
 
             def decision(result):
                 # The video is not playable yet. Only publish the call here.
-                publish(job, preview=result['preview'], message='결과 영상 생성 중')
+                publish(job, preview=result['preview'], zone_session=result.get('zone_session'),
+                        message='결과 영상 생성 중')
 
             r = pipeline.run(source, config, folder, progress, on_decision=decision)
             publish(job, status='done', message='분석 완료', preview=r['preview'], reason=r['reason'],

@@ -83,7 +83,10 @@
         <button class="primary action" id="capture"><i data-icon="pitch"></i><span id="captureText">다음 투구 시연</span><kbd>Space</kbd></button>
       </div>
       <aside id="decision" class="card" aria-label="판정 결과">
-        <div class="panel-head"><h2><i data-icon="target"></i>판정 결과</h2><span class="number" id="pitchNo"></span></div>
+        <div class="panel-head">
+          <h2><i data-icon="target"></i>판정 결과<span id="estimatedZone" title="홈플레이트 너비로 존 높이를 추정했어요." hidden>추정 존</span></h2>
+          <span class="number" id="pitchNo"></span>
+        </div>
         <div class="decision-body">
           <div class="verdict" aria-live="polite"><span id="verdict"></span></div>
           <div class="chart" id="zone"></div>

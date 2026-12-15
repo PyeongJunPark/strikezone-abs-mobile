@@ -683,6 +683,15 @@ dialog .panel-head {
   padding: 18px var(--pad);
   border-bottom: 1px solid var(--line);
 }
+#estimatedZone {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #ffd4771a;
+  color: #ffd477;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
 .number {
   font-size: 13px;
   letter-spacing: 0.07em;

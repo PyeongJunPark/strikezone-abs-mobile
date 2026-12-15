@@ -72,10 +72,10 @@ export async function submit(config, onProgress, onAccepted, onDecision) {
   const path = `/api/jobs/${clipId(job)}`;
   await onAccepted?.();
   let after = '', announced = false;
-  function announce({ preview }) {
+  function announce({ preview, zone_session }) {
     if (!announced && preview) {
       announced = true;
-      onDecision?.({ id: job, preview });
+      onDecision?.({ id: job, preview, ...(zone_session && { zone_session }) });
     }
   }
   for (;;) {

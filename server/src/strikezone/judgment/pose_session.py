@@ -10,7 +10,8 @@ class PoseZoneSession:
     STABLE_SPREAD = .14
     MOTION_SHIFT = .30
 
-    def __init__(self, plate_x, fps, manual_height=None, *, relaxed=False, fallback_height=None):
+    def __init__(self, plate_x, fps, manual_height=None, *, relaxed=False, fallback_height=None,
+                 estimate_from_plate_y=None):
         if len(plate_x)!=2 or not all(math.isfinite(x) for x in plate_x) or plate_x[0]>=plate_x[1] or not math.isfinite(fps) or fps<=0:
             raise ValueError('Invalid plate width or FPS')
         if manual_height is not None and (len(manual_height)!=2 or not all(math.isfinite(x) for x in manual_height) or manual_height[0]>=manual_height[1]):
@@ -19,6 +20,7 @@ class PoseZoneSession:
         if fallback_height is not None and (len(fallback_height)!=2 or not all(math.isfinite(v) for v in fallback_height) or fallback_height[0]>=fallback_height[1]):
             raise ValueError('Invalid fallback height')
         self.relaxed=relaxed;self.fallback_height=fallback_height
+        self.estimate_from_plate_y = estimate_from_plate_y
         self.history=[];self.height_source='manual' if manual_height is not None else 'batter_pose'
         self.last_frame=None;self.identity=None;self.frozen=False
         self._reset()
@@ -113,6 +115,18 @@ class PoseZoneSession:
             if self.zone is None and self.fallback_height is not None:
                 self.zone=[self.plate_x[0],self.fallback_height[0],self.plate_x[1],self.fallback_height[1]]
                 self.height_source='manual_fallback';self.lock_reason='saved_zone_fallback';self.reference=None
+            if self.zone is None and self.estimate_from_plate_y is not None:
+                # Fixed-camera screen-space estimate, only after all measured inputs fail.
+                left, right = self.plate_x
+                width = right - left
+                top = self.estimate_from_plate_y - 2.5 * width
+                bottom = self.estimate_from_plate_y - width
+                # Never shrink or slide an off-screen zone to make it fit.
+                if 0 <= top < bottom:
+                    self.zone = [left, top, right, bottom]
+                    self.height_source = 'plate_estimate'
+                    self.lock_reason = 'plate_width_fallback'
+                    self.reference = self.stable_range = self.motion_start = self.lock_frame = None
         self.frozen=True
         if self.lock_reason is None:self.lock_reason=reason if self.zone else 'no_stable_stance'
         return self.snapshot()

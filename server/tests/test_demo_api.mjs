@@ -62,12 +62,13 @@ test('The result comes from the job directory, not the input clip', async (t) =>
 
 test('The call arrives exactly once before encoding ends and the final replay opens', async (t) => {
   const preview = 'STRIKE_ESTIMATE';
+  const zone_session = { height_source: 'plate_estimate', zone: [80, 17.5, 105, 55] };
   const path = `/api/jobs/${job}`;
   const decisions = [], progress = [];
   const steps = [
     ['/api/analyze', { job }],
     [path, { status: 'running', revision: 2, message: '공 검출' }],
-    [path + '?after=2', { status: 'running', revision: 3, message: '결과 영상 생성 중', preview }],
+    [path + '?after=2', { status: 'running', revision: 3, message: '결과 영상 생성 중', preview, zone_session }],
     [path + '?after=3', { status: 'running', revision: 4, message: '결과 영상 인코딩', preview }],
     [path + '?after=4', { status: 'done', revision: 5, preview }],
     [`/media/${job}/result.json`, { preview, track: [2] }],
@@ -75,11 +76,11 @@ test('The call arrives exactly once before encoding ends and the final replay op
   t.mock.method(globalThis, 'fetch', async (url) => {
     const [expected, data] = steps.shift();
     assert.equal(url, expected);
-    if (url === path + '?after=3') assert.deepEqual(decisions, [{ id: job, preview }]);
+    if (url === path + '?after=3') assert.deepEqual(decisions, [{ id: job, preview, zone_session }]);
     return Response.json(data);
   });
   const result = await api.submit(clip, (s) => progress.push(s), null, (d) => decisions.push(d));
-  assert.deepEqual(decisions, [{ id: job, preview }]);
+  assert.deepEqual(decisions, [{ id: job, preview, zone_session }]);
   assert.deepEqual(progress, ['공 검출']);
   assert.deepEqual(result.track, [2]);
   assert.equal(steps.length, 0);

@@ -9,6 +9,7 @@ import {
   zonePlot,
   samplePitch,
   sequence,
+  usesPlateEstimate,
   zoneOf,
 } from './visualization.js';
 
@@ -129,6 +130,7 @@ function renderDecision(r) {
   $('verdict').parentElement.classList.toggle('korean', tone(r) === 'unknown');
   $('location').textContent = r ? locationName(r) : '—';
   $('evidence').textContent = r ? evidence(r) : '—';
+  $('estimatedZone').hidden = !usesPlateEstimate(r);
   $('zone').innerHTML = zonePlot(r ? [r] : []);
   $('details').disabled = !r;
   $('detailLabel').textContent = r?.sample ? '예시 판정 정보' : '참고 판정 정보';
@@ -282,6 +284,7 @@ $('details').onclick = () => {
     const heights = {
       manual: '수동 높이',
       manual_fallback: '대체 높이',
+      plate_estimate: '홈플레이트 너비로 추정',
       batter_pose: '타자 관절',
       pose_median: '관절 중앙값',
     };
@@ -316,6 +319,7 @@ $('details').onclick = () => {
   }
   const p = document.createElement('p');
   p.textContent = describe(r);
+  if (usesPlateEstimate(r)) p.textContent += ' 타자 자세를 확인할 수 없어 홈플레이트 앞변 너비로 존 높이를 추정했어요.';
   body.append(dl, p);
   $('json').hidden = !!r.sample;
   if (!r.sample) $('json').href = '/media/' + r.id + '/result.json';
@@ -569,7 +573,9 @@ async function analyze(config, onAccepted) {
     result = await api.submit(config, progress, onAccepted, (decision) => {
       if (voice) umpire.play(tone(decision));
       progress(call(decision));
-      $('busyHelp').textContent = '판정이 끝났어요. 결과 영상이 준비되면 자동으로 열려요.';
+      $('busyHelp').textContent = usesPlateEstimate(decision)
+        ? '홈플레이트 너비로 존을 추정했어요. 결과 영상이 준비되면 자동으로 열려요.'
+        : '판정이 끝났어요. 결과 영상이 준비되면 자동으로 열려요.';
       tick();
     });
   } finally {
