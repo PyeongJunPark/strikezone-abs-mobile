@@ -124,6 +124,51 @@ test('Desktop uses the first frame after seeking and keeps only accepted phone p
   assert.equal(writes.at(-1), null);
 });
 
+test('Dedicated plate setup saves only a valid edge and does not analyze the setup clip', async (t) => {
+  const { cal, node, requests, writes, click } = await mount(t);
+  assert.equal(cal.isPlateSetup(), false);
+  await cal.open(clip, '홈플레이트 설정', { plateOnly: true });
+  assert.equal(cal.isPlateSetup(), true);
+  assert.equal(await cal.savePlate(), false);
+  click(300, 300);
+  assert.equal(await cal.savePlate(), false);
+  click(301, 330); // Vertical separation alone does not make a valid front edge.
+  assert.equal(await cal.savePlate(), false);
+  node('clear').onclick();
+  click(300, 300);
+  click(350, 300);
+  const edge = [[600, 600], [700, 600]];
+  assert.deepEqual(writes, []);
+  assert.equal(await cal.savePlate(), true);
+  assert.deepEqual(writes, [{ width: 1280, height: 720, plate_points: edge, plate_corners: null }]);
+  assert.deepEqual(requests, []);
+
+  const next = { ...clip, id: 'b'.repeat(32) };
+  assert.deepEqual(cal.savedConfig(next).plate_points, edge);
+  await cal.open(next);
+  assert.equal(cal.isPlateSetup(), false);
+  node('analyze').onclick();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].config.id, next.id);
+  assert.deepEqual(requests[0].config.plate_points, edge);
+});
+
+test('Discarding a plate edit leaves the previously saved position available for automatic analysis', async (t) => {
+  const edge = [[560, 600], [650, 600]];
+  const plate = { width: 1280, height: 720, plate_points: edge, plate_corners: null };
+  const { cal, node, requests, writes, click } = await mount(t, true, plate);
+  await cal.open(clip, '홈플레이트 수정', { plateOnly: true });
+  click(280, 300);
+  node('view').onkeydown({ key: 'ArrowLeft', preventDefault: noop });
+  assert.equal(node('plate-badge').hidden, true);
+  cal.reset();
+  assert.equal(cal.isPlateSetup(), false);
+  assert.deepEqual(cal.savedConfig(clip).plate_points, edge);
+  assert.deepEqual(cal.savedConfig({ ...clip, connection_id: 'B' }).plate_points, edge);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(requests, []);
+});
+
 test('Desktop can analyze the next phone clip after restarting with only the plate file', async (t) => {
   const plate = { width: 1280, height: 720, plate_points: [[560, 600], [650, 600]], plate_corners: null };
   const { cal, writes } = await mount(t, true, plate);

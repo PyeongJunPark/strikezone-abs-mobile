@@ -121,9 +121,11 @@ export async function phoneStatus() {
   }
 }
 
-export function capturePhone() {
+export function capturePhone(playhead = null, plateOnly = false) {
   // The receiver expects application/json with a zero-length body. Never retry a DUMP.
-  return request('/api/phone/capture', { method: 'POST', headers: jsonHeaders }, 30000);
+  const options = { method: 'POST', headers: jsonHeaders };
+  if (playhead !== null) options.body = JSON.stringify({ time: playhead, plate_only: plateOnly });
+  return request('/api/phone/capture', options, 30000);
 }
 
 export async function suggestStart(meta, config) {

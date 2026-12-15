@@ -45,9 +45,15 @@
       <button id="desktopAuto" aria-haspopup="dialog" title="자동 분석 설정">
         <i data-icon="bolt"></i><span id="desktopAutoLabel"></span><i data-icon="chevronRight"></i>
       </button>
+      <button id="plateSetup" class="secondary" title="현재 구도를 가져와 판정 없이 홈플레이트를 설정합니다">
+        <i data-icon="scan"></i><span id="plateSetupLabel">홈플레이트 설정</span>
+      </button>
     </div>
     <div class="board">
       <div class="feed">
+        <div class="card" id="phonePreview" hidden>
+          <video id="phoneVideo" controls playsinline muted preload="auto" aria-label="운동장 전체 영상"></video>
+        </div>
         <div id="player" class="card">
           <div id="sampleScene">
             <img src="./demo/field.png" alt="야구장 시연용 합성 장면" draggable="false" fetchpriority="high">

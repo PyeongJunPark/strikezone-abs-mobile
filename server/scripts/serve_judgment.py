@@ -4,8 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 import json
+import math
 from pathlib import Path
 import re
+import subprocess
 import sys
 from threading import Condition, Lock
 import uuid
@@ -39,12 +41,64 @@ def clip_source(folder):
     return 'phone' if isinstance(info, dict) and info.get('source') == 'phone' else 'upload'
 
 
-def capture_phone_clip(root, phone):
+class VideoPhone:
+    """One local file selected at startup, with the playhead supplied only on capture."""
+    def __init__(self, path, ffmpeg):
+        self.path = Path(path).resolve(strict=True)
+        if not self.path.is_file() or self.path.suffix.lower() != '.mp4':
+            raise ValueError('폰 대신 사용할 MP4 파일을 선택하세요.')
+        self.ffmpeg = ffmpeg
+        self.connection_id = uuid.uuid4().hex
+        self.busy = Lock()
+
+    def status(self):
+        return dict(enabled=True, connected=True, busy=self.busy.locked(), video_phone=True,
+                    connection_id=self.connection_id, host=None, port=None, peer=None)
+
+    def close(self):
+        pass  # No listener, camera, or persistent file handle.
+
+    def capture(self, output, data):
+        if not isinstance(data, dict):
+            raise ValueError('영상 재생 위치를 확인하세요.')
+        seconds, plate_only = data.get('time'), data.get('plate_only', False)
+        if (type(seconds) not in (float, int) or not 0 <= seconds < 1e9 or type(plate_only) is not bool):
+            raise ValueError('영상 재생 위치를 확인하세요.')
+        if seconds < .1 and not plate_only:
+            raise ValueError('영상을 재생한 뒤 포구 직후에 Space를 누르세요.')
+        if not self.busy.acquire(blocking=False):
+            raise RuntimeError('이미 영상을 가져오고 있어요.')
+        try:
+            # VFR sources must be sampled by presentation time, never frame-count / mean FPS.
+            # Include a short preroll for the frame held on screen at a seek boundary.
+            fps = 30
+            end = math.floor(seconds * fps + 1e-7) + 1
+            first = max(0, end - (1 if plate_only else round(4.5 * fps)))
+            seek = max(0, first - 15)
+            vf = f'fps={fps}:start_time=0:round=up,trim=start_frame={first-seek},setpts=PTS-STARTPTS'
+            command = [
+                str(self.ffmpeg), '-nostdin', '-loglevel', 'error', '-ss', f'{seek/fps:.9f}',
+                '-i', str(self.path), '-map', '0:v:0', '-an', '-vf', vf,
+                '-frames:v', str(end-first), '-c:v', 'libx264', '-preset', 'ultrafast',
+                '-qp', '0', '-threads', '4', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(output),
+            ]
+            subprocess.run(command, check=True, timeout=25,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            return dict(connection_id=self.connection_id, payload_length=output.stat().st_size)
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError('영상 추출 시간 초과') from exc
+        except subprocess.CalledProcessError as exc:
+            raise ValueError('선택한 시점의 영상을 가져오지 못했어요.') from exc
+        finally:
+            self.busy.release()
+
+
+def capture_phone_clip(root, phone, *capture_args):
     # A successful DUMP enters the same clip layout as a browser upload.
     folder = root/uuid.uuid4().hex
     path = folder/'upload.mp4'
     try:
-        transfer = phone.capture(path)
+        transfer = phone.capture(path, *capture_args)
         read_video_frames(path, 0, 1)
         return register_clip(folder, source='phone', connection_id=transfer['connection_id'],
                              bytes=transfer['payload_length'])
@@ -69,6 +123,7 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                   plate_memory=None, inference_status=None):
     desktop = DesktopAPI(plate_memory, inference_status)
     practice = getattr(args, 'practice', None)
+    video_phone = isinstance(phone, VideoPhone)
     root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
     jobs={};pool=ThreadPoolExecutor(max_workers=1);pipeline=None
     if demo_ui is not None:
@@ -179,8 +234,10 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
 
         def do_GET(self):
             parsed=urlparse(self.path);path=parsed.path
-            if (demo_ui is not None or desktop.handles(path)) and not self.local_request():
+            if (demo_ui is not None or video_phone or desktop.handles(path)) and not self.local_request():
                 return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
+            if video_phone and path == '/video-phone.mp4':
+                return self.file(phone.path, 'video/mp4')
             if desktop.handles(path):
                 return self.reply(*desktop.get(path))
             if practice and (path == '/api/practice' or path.startswith('/practice/')):
@@ -225,7 +282,7 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
 
         def do_POST(self):
             path = self.path.partition('?')[0]
-            if (demo_ui is not None or desktop.handles(path)) and not self.local_request():
+            if (demo_ui is not None or video_phone or desktop.handles(path)) and not self.local_request():
                 return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
             with lock:
                 pending.add(self)
@@ -251,10 +308,12 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                     return self.reply(*practice.submit(json.loads(self.rfile.read(length)), jobs, root, pool, register))
                 if self.path=='/api/phone/capture':
                     if not phone:return self.reply({'error':'스마트폰 수신 모드가 꺼져 있습니다.'},409)
-                    if self.headers.get_content_type()!='application/json' or length!=0:
+                    if self.headers.get_content_type()!='application/json' or not (
+                            0 < length <= 1024 if video_phone else length == 0):
                         return self.reply({'error':'잘못된 영상 요청입니다.'},400)
+                    params = (json.loads(self.rfile.read(length)),) if video_phone else ()
                     try:
-                        return self.reply(capture_phone_clip(root,phone))
+                        return self.reply(capture_phone_clip(root, phone, *params))
                     except RuntimeError as exc:
                         return self.reply({'error':str(exc)},409)
                     except TimeoutError:

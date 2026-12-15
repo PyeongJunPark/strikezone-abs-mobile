@@ -449,6 +449,13 @@
   font-size: 13px;
   text-align: center;
 }
+#cal-plate-confirm kbd {
+  padding: 1px 6px;
+  border: 1px solid #09231e52;
+  border-radius: 5px;
+  font-size: 12px;
+}
+#cal-plate-confirm,
 #cal-analyze {
   width: 100%;
   min-height: 46px;

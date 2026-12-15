@@ -164,7 +164,8 @@ function markup() {
   return `
   <input id="cal-file" type="file" accept="video/*" hidden>
   <div class="section-header cal-header">
-    <h1 class="page-title">영상 분석</h1>
+    <h1 class="page-title" id="cal-title">영상 분석</h1>
+    <button class="secondary" id="cal-cancel" hidden>취소</button>
     <div class="cal-actions" id="cal-replace" hidden>
       <a id="cal-original" class="secondary" download="upload.mp4">${icon('download')} 원본 저장</a>
       <button class="secondary" id="cal-other">${icon('upload')} 다른 영상 선택</button>
@@ -214,7 +215,7 @@ function markup() {
         <canvas id="cal-overlay" aria-hidden="true"></canvas>
         <span id="cal-loading" role="status"></span>
       </div>
-      <div class="cal-seek">
+      <div class="cal-seek" id="cal-seek">
         <button class="cal-flat" id="cal-prev" aria-label="이전 프레임" title="이전 프레임">${icon('back')}</button>
         <input type="range" id="cal-frame" min="0" value="0" aria-label="영상 프레임">
         <button class="cal-flat" id="cal-next" aria-label="다음 프레임" title="다음 프레임">${icon('next')}</button>
@@ -234,9 +235,16 @@ function markup() {
           </div>
         </div>
         <div class="cal-tools">${toolButton('plate')}${toolButton('corners')}</div>
+        <div id="cal-extra">
         ${desktop ? '<p class="cal-optional">선택 사항</p>' : ''}
         <div class="cal-tools">${toolButton('pitcher')}${toolButton('batter')}${toolButton('height')}</div>
         <label class="cal-toggle"><input type="checkbox" id="cal-manual">타자 없음 · 수동 존 높이 사용</label>
+        </div>
+      </div>
+      <div id="cal-plate-guide" class="cal-section" hidden>
+        <h2>고정 카메라 설정</h2>
+        <p>홈플레이트의 투수 쪽 모서리 두 곳을 찍으세요. 작게 보이면 마우스 휠로 확대할 수 있어요.</p>
+        <p>저장하면 다음 투구부터 같은 위치를 사용해요. 이 화면에서는 판정하지 않아요.</p>
       </div>
       <div class="cal-section" ${desktop ? 'hidden' : ''}>
         <div class="cal-row"><h2>투구 시작</h2><span id="cal-start-label" role="status"></span></div>
@@ -263,7 +271,11 @@ function markup() {
           <p id="cal-saved-label"></p>
         </div>
       </div>
-      <div class="cal-bottom">
+      <div class="cal-bottom" id="cal-plate-actions" hidden>
+        <p id="cal-plate-note" role="status"></p>
+        <button class="primary" id="cal-plate-confirm">${icon('check')} 저장하고 돌아가기 <kbd>Space</kbd></button>
+      </div>
+      <div class="cal-bottom" id="cal-analysis-actions">
         ${desktop ? '<p>홈플레이트를 표시한 뒤 Space를 누르세요.</p>' : ''}
         <button class="primary" id="cal-analyze">투구 분석하기 ${icon('arrowRight')}</button>
       </div>
@@ -281,7 +293,7 @@ export function setupCalibration(root, callbacks) {
     manual = el('manual'),
     view = el('view');
   const toolButtons = root.querySelectorAll('[data-mark]');
-  let meta, image, marks, mode, trigger, reference, suggested;
+  let meta, image, marks, mode, trigger, reference, suggested, plateOnly = false;
   let requestId = 0,
     pendingSuggestion = null,
     debounce;
@@ -482,7 +494,12 @@ export function setupCalibration(root, callbacks) {
       : marks.pitcher.length !== 2
         ? '투수 영역을 표시하면 시작 후보를 찾을 수 있어요.'
         : '투수 움직임을 기준으로 찾은 후보는 직접 확인해 주세요.';
-    el('camera').hidden = !isPhone(meta);
+    el('camera').hidden = plateOnly || !isPhone(meta);
+    if (plateOnly) {
+      const error = geometryError(marks, false);
+      el('plate-confirm').disabled = !image || !!error;
+      el('plate-note').textContent = error || '위치를 확인한 뒤 Space를 누르세요.';
+    }
     el('plate-badge').hidden = true;
     if (isPhone(meta)) {
       const samePlate =
@@ -537,6 +554,10 @@ export function setupCalibration(root, callbacks) {
 
   function reset() {
     clearTimeout(debounce);
+    plateOnly = false;
+    el('title').textContent = '영상 분석';
+    el('cancel').hidden = el('plate-guide').hidden = el('plate-actions').hidden = true;
+    el('extra').hidden = el('analysis-actions').hidden = el('seek').hidden = false;
     ++requestId;
     pendingSuggestion = null;
     meta = image = trigger = reference = null;
@@ -552,13 +573,14 @@ export function setupCalibration(root, callbacks) {
     canvas.width = canvas.height = 1;
   }
 
-  async function open(next, title) {
+  async function open(next, title, options = {}) {
     reset();
     meta = next;
     if (isPhone(next)) await memoryQueue;
     if (meta !== next) return;
     center = [meta.width / 2, meta.height / 2];
-    const saved = sessionCamera(meta);
+    plateOnly = desktop && isPhone(meta) && !!options.plateOnly;
+    const saved = !plateOnly && sessionCamera(meta);
     if (saved) {
       marks = saved.marks;
       manual.checked = saved.manual;
@@ -566,7 +588,11 @@ export function setupCalibration(root, callbacks) {
     if (matchPlate(meta, remembered)) restorePlate(marks, remembered);
     if (marks.corners.length) mode = 'corners';
     el('intro').hidden = true;
-    el('editor').hidden = el('replace').hidden = false;
+    el('editor').hidden = false;
+    el('replace').hidden = el('extra').hidden = el('analysis-actions').hidden = plateOnly;
+    el('cancel').hidden = el('plate-guide').hidden = el('plate-actions').hidden = !plateOnly;
+    el('seek').hidden = meta.frames === 1;
+    if (plateOnly) el('title').textContent = matchPlate(meta, remembered) ? '홈플레이트 수정' : '홈플레이트 설정';
     el('file-name').textContent = title || (isPhone(meta) ? '스마트폰 수신 영상' : '업로드 영상');
     el('size').textContent =
       `${meta.width} × ${meta.height}  ·  ${+meta.fps.toFixed(2)} fps  ·  ${(meta.frames / meta.fps).toFixed(2)}초`;
@@ -639,6 +665,16 @@ export function setupCalibration(root, callbacks) {
     const error = geometryError(marks, manual.checked);
     if (error) return notify(error);
     if (await persist(plateSnapshot(), cameraSnapshot())) notify('홈플레이트와 이번 연결의 구도를 저장했어요.');
+  }
+
+  async function savePlate() {
+    if (!plateOnly || !image || drag) return false;
+    const error = geometryError(marks, false);
+    if (error) {
+      notify(error);
+      return false;
+    }
+    return persist(plateSnapshot());
   }
 
   function sessionCamera(next) {
@@ -811,7 +847,10 @@ export function setupCalibration(root, callbacks) {
     }
   };
 
+  el('cancel').onclick = () => callbacks.onCancelPlate?.();
+  el('plate-confirm').onclick = () => callbacks.onConfirmPlate?.();
   el('analyze').onclick = () => {
+    if (plateOnly) return;
     const error = geometryError(marks, manual.checked);
     if (error) return notify(error);
     if (!desktop && trigger === null) return notify('투구 시작 프레임을 지정하세요.');
@@ -841,6 +880,7 @@ export function setupCalibration(root, callbacks) {
   el('forget').onclick = clearSaved;
 
   function choose(files) {
+    if (plateOnly) return;
     if (files.length !== 1) return notify('영상 한 개를 선택하세요.');
     if (!files[0].size || files[0].size > 1024 ** 3) return notify('1GB 이하의 영상을 선택하세요.');
     callbacks.onUpload(files[0]);
@@ -867,6 +907,8 @@ export function setupCalibration(root, callbacks) {
   return {
     open,
     reset,
+    isPlateSetup: () => plateOnly,
+    savePlate,
     clearSaved,
     hasSaved: () => Boolean(savedCamera()),
     hasPlate: () => !!remembered,

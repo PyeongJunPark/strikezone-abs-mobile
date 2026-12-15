@@ -15,10 +15,13 @@ import {
 // The exported site has neither a judgment server nor its client modules.
 const demoOnly = document.documentElement.hasAttribute('data-demo-only');
 const desktop = !demoOnly && new URLSearchParams(location.search).get('desktop') === '1';
+const filePhone = desktop && new URLSearchParams(location.search).get('videoPhone') === '1';
 const api = demoOnly ? null : await import('./api.js');
 const calibrationUI = demoOnly ? null : await import('./calibration.js');
 
 const $ = (id) => document.getElementById(id);
+const sourceVideo = filePhone ? $('phoneVideo') : null;
+let sourceOpen = filePhone;
 if (desktop) {
   $('autoHelp').textContent = '포구 후 Space를 한 번 누르면 영상 수신부터 판정까지 진행해요. 폰을 다시 연결해도 해상도가 같으면 마지막 홈플레이트를 사용해요.';
 }
@@ -34,7 +37,10 @@ function notify(text) {
   timer = setTimeout(() => ($('toast').hidden = true), 4800);
 }
 const player = createPlayer(notify);
-const calibration = calibrationUI?.setupCalibration($('analysis'), { notify, onUpload, onAnalyze, onSaved: updateSettings });
+const calibration = calibrationUI?.setupCalibration($('analysis'), {
+  notify, onUpload, onAnalyze, onSaved: updateSettings,
+  onCancelPlate: () => go('live'), onConfirmPlate: confirmPlate,
+});
 const samples = Array.from({ length: 8 }, (_, i) => samplePitch(8 - i));
 const selected = { sample: samples[0], real: null };
 let mode = desktop ? 'real' : 'sample',
@@ -63,7 +69,11 @@ function pageForHash() {
 }
 function navigate() {
   page = pageForHash();
-  if (page !== 'live') player.pause();
+  if (page !== 'analysis' && calibration?.isPlateSetup()) calibration.reset();
+  if (page !== 'live') {
+    player.pause();
+    sourceVideo?.pause();
+  }
   for (const a of all('[data-tab]')) {
     const active = a.dataset.tab === page;
     a.classList.toggle('active', active);
@@ -85,6 +95,7 @@ function go(name) {
 window.addEventListener('hashchange', navigate);
 function changeMode(next) {
   if (demoOnly || next === mode) return;
+  sourceVideo?.pause();
   mode = next;
   filter = 'all';
   player.load(current());
@@ -209,6 +220,10 @@ function renderHistory() {
 // History selections and samples speak on opening. A newly analyzed pitch
 // already spoke during analysis, before its replay became available.
 function showResult(r, { animate = false, announce = true } = {}) {
+  if (filePhone && !r.sample) {
+    sourceVideo.pause();
+    sourceOpen = false;
+  }
   selected[mode] = r;
   player.load(r);
   go('live');
@@ -357,6 +372,12 @@ async function pollPhone() {
 function desktopStatus() {
   if (!statusChecked) return ['서버 준비 중', '판정 서버와 스마트폰 수신기를 확인하고 있어요.'];
   if (!online) return ['서버 연결 대기', '판정 서버에 다시 연결하는 중이에요.'];
+  if (filePhone) {
+    const hint = !sourceOpen ? 'Space를 누르면 원본 영상을 이어서 재생해요.'
+      : !calibration.hasPlate() ? '홈플레이트를 설정하거나, 영상을 재생한 뒤 포구 직후 Space를 누르세요.'
+      : '포구 직후 Space를 누르면 직전 4.5초를 가져와요.';
+    return ['영상 입력', hint];
+  }
   if (!phone.enabled) return phone.error
     ? ['수신기 오류', phone.error]
     : ['영상 업로드 전용', '스마트폰 수신기가 꺼져 있어요. 저장한 영상은 분석할 수 있어요.'];
@@ -366,7 +387,7 @@ function desktopStatus() {
       ? '포구 직후 Space 키로 직전 약 4.5초를 가져오세요.'
       : calibration.hasPlate()
         ? '포구 후 Space 한 번으로 영상 수신부터 판정까지 진행해요.'
-        : 'Space로 첫 영상을 가져온 뒤 홈플레이트 양 끝을 찍고 Space를 누르세요.';
+        : '홈플레이트 설정에서 첫 투구 전에 위치를 지정하세요.';
     return ['스마트폰 연결됨', hint];
   }
   return ['스마트폰 연결 대기', phone.error || '같은 Wi-Fi에서 스트존 앱에 노트북 IP를 입력하고 연결하세요.'];
@@ -375,11 +396,17 @@ function updateDesktopLink() {
   $('desktopLink').hidden = mode !== 'real';
   const [label, hint] = desktopStatus();
   $('connectionLabel').textContent = label;
-  $('desktopAddress').hidden = !phone.enabled || !phone.host;
-  $('desktopIP').textContent = phone.host || '';
+  $('desktopAddress').hidden = !filePhone && (!phone.enabled || !phone.host);
+  $('desktopIP').textContent = filePhone ? '전체 영상' : phone.host || '';
   if ($('desktopHint').textContent !== hint) $('desktopHint').textContent = hint;
   $('desktopHint').classList.toggle('warning', !!phone.error);
   const needsSetup = automatic && phone.connected && !calibration.hasPlate();
+  const plateLabel = calibration.hasPlate() ? '홈플레이트 수정' : '홈플레이트 설정';
+  $('plateSetupLabel').textContent = plateLabel;
+  $('plateSetup').classList.toggle('first', !calibration.hasPlate());
+  $('plateSetup').disabled = running || !!phone.busy;
+  $('edit').textContent = plateLabel;
+  $('edit').disabled = running || !phone.connected || !!phone.busy;
   $('desktopAuto').classList.toggle('enabled', automatic && !needsSetup);
   $('desktopAutoLabel').textContent = !automatic ? '자동 분석 꺼짐' : needsSetup ? '자동 분석 · 첫 보정' : '자동 분석 켜짐';
   if (mode !== 'real' || current()) return;
@@ -394,6 +421,11 @@ function updateDesktopLink() {
 }
 function updateCapture() {
   const sample = mode === 'sample';
+  if (filePhone) {
+    const preview = !sample && sourceOpen;
+    $('phonePreview').hidden = !preview;
+    $('player').hidden = preview;
+  }
   const oneKey = desktop && automatic && calibration.hasPlate();
   $('capture').disabled = running || (!sample && !!phone.busy);
   $('captureText').textContent = sample
@@ -404,6 +436,11 @@ function updateCapture() {
         ? '연결 정보 확인'
         : oneKey ? '가져와서 바로 판정' : '투구 영상 가져오기';
   $('capture').querySelector('kbd').hidden = !sample && !phone.connected;
+  if (filePhone && !sample && phone.connected && !phone.busy) {
+    $('captureText').textContent = !sourceOpen ? '원본 영상 이어보기'
+      : sourceVideo.ended ? '처음부터 재생'
+      : sourceVideo.paused ? '원본 영상 재생' : oneKey ? '지금 판정하기' : '직전 투구 가져오기';
+  }
   if (desktop) updateDesktopLink();
   else if (!sample && !current()) {
     $('emptyTitle').textContent = phone.connected
@@ -481,12 +518,35 @@ async function task(message, work) {
     busyScreen(false);
   }
 }
-async function openClip(meta, title) {
+async function openClip(meta, title, options) {
   mode = 'real';
   filter = 'all';
   player.load(current());
   go('analysis');
-  await calibration.open(meta, title);
+  await calibration.open(meta, title, options);
+}
+
+// One explicit capture for setup. Never run automatic analysis on this clip.
+async function openPlate() {
+  if (running || phone.busy) return;
+  if (!phone.connected) return openSettings();
+  if (filePhone && (sourceVideo.readyState < 2 || sourceVideo.seeking))
+    return notify('원본 영상이 준비되면 다시 눌러 주세요.');
+  $('settings').close();
+  sourceVideo?.pause();
+  await task('홈플레이트 설정 화면 준비 중', async () => {
+    const meta = await api.capturePhone(sourceVideo?.currentTime ?? null, true);
+    await openClip(meta, filePhone ? '원본 영상 · 현재 화면' : '스마트폰 촬영 영상', { plateOnly: true });
+  });
+}
+async function confirmPlate() {
+  if (running || !calibration.isPlateSetup()) return;
+  await task('홈플레이트 저장 중', async () => {
+    if (!(await calibration.savePlate())) return;
+    if (filePhone) sourceOpen = true;
+    go('live');
+    notify('홈플레이트를 저장했어요. 다음 투구부터 적용돼요.');
+  });
 }
 function onUpload(file) {
   return task('영상 업로드 중', async () => openClip(await api.upload(file, progress), file.name));
@@ -538,9 +598,20 @@ async function capture() {
   }
   if (!phone.connected) return openSettings();
   if (phone.busy) return;
-  await task('스마트폰 영상 수신 중', async () => {
-    const meta = await api.capturePhone();
-    await openClip(meta, '스마트폰 촬영 영상');
+  if (filePhone) {
+    if (!sourceOpen || sourceVideo.paused) {
+      player.pause();
+      sourceOpen = true;
+      if (sourceVideo.ended) sourceVideo.currentTime = 0;
+      updateCapture();
+      return sourceVideo.play().catch(() => notify('원본 영상을 재생할 수 없어요.'));
+    }
+    if (sourceVideo.seeking || sourceVideo.readyState < 2) return notify('영상 이동이 끝나면 다시 눌러 주세요.');
+    sourceVideo.pause();
+  }
+  await task(filePhone ? '직전 투구 가져오는 중' : '스마트폰 영상 수신 중', async () => {
+    const meta = await api.capturePhone(sourceVideo?.currentTime ?? null);
+    await openClip(meta, filePhone ? '원본 영상 · 직전 투구' : '스마트폰 촬영 영상');
     const saved = calibration.savedConfig(meta);
     if (!automatic || !saved) return;
     if (desktop) {
@@ -580,7 +651,7 @@ document.addEventListener('keydown', (e) => {
       e.target !== $('capture') && e.target !== $('cal-analyze')) return;
   e.preventDefault();
   if (e.repeat) return;
-  if (page === 'analysis') $('cal-analyze').click();
+  if (page === 'analysis') $(calibration.isPlateSetup() ? 'cal-plate-confirm' : 'cal-analyze').click();
   else if (document.fullscreenElement) player.toggle();
   else if (mode === 'sample' || phone.connected) capture();
 });
@@ -620,6 +691,10 @@ function updateSettings() {
     : calibration.hasPlate()
       ? '저장된 홈플레이트는 같은 해상도의 스마트폰 영상에 자동으로 표시돼요. 카메라를 옮겼다면 초기화하세요.'
       : '스마트폰 영상에서 분석을 시작하거나 구도를 저장하면 홈플레이트 위치를 기억해요.';
+  if (desktop) {
+    $('savedInfo').textContent = !phone.connected ? '스마트폰을 연결하면 홈플레이트를 설정할 수 있어요.'
+      : '자동 분석을 끄지 않고도 홈플레이트 위치만 설정하거나 수정할 수 있어요.';
+  }
   $('modeBtn').textContent = mode === 'sample' ? '실제 영상으로 전환' : '예시 모드로 전환';
   const status = document.createElement('p');
   status.textContent = phone.enabled
@@ -634,11 +709,13 @@ function updateSettings() {
       ? '업로드 전용 서버입니다. 폰 수신 기능을 켜려면 연결용 서버를 실행하세요.'
       : '판정 서버가 꺼져 있어요. 노트북에서 판정 서버를 실행하고 폰과 같은 Wi-Fi에 연결하세요.';
   if (desktop && !phone.enabled) status.textContent = desktopStatus()[1];
+  if (filePhone) status.textContent = '스마트폰 대신 전체 영상을 사용해요. 이 창의 설정과 기록은 창을 닫으면 사라져요.';
   $('phoneInfo').replaceChildren(status);
 }
 function openSettings() {
   if (demoOnly) return;
   player.pause();
+  sourceVideo?.pause();
   updateSettings();
   $('settings').showModal();
   pollPhone();
@@ -649,6 +726,7 @@ $('modeBtn').onclick = () => {
   go('live');
 };
 $('edit').onclick = () => {
+  if (desktop) return openPlate();
   $('settings').close();
   go('analysis');
 };
@@ -657,7 +735,17 @@ $('clearSaved').onclick = async () => {
   updateSettings();
 };
 $('connection').onclick = $('settingsBtn').onclick = openSettings;
-if (desktop) $('desktopAuto').onclick = openSettings;
+if (desktop) {
+  $('desktopAuto').onclick = openSettings;
+  $('plateSetup').onclick = openPlate;
+}
+if (filePhone) {
+  $('desktopAddress').innerHTML = icon('video') + '영상 입력 <strong id="desktopIP">전체 영상</strong>';
+  $('autoHelp').textContent = '홈플레이트를 지정한 뒤 영상 재생 중 Space를 누르면 해당 투구를 분석해요.';
+  sourceVideo.onplay = sourceVideo.onpause = sourceVideo.onended = updateCapture;
+  sourceVideo.onerror = () => notify('원본 영상을 불러올 수 없어요. 영상 파일을 확인하세요.');
+  sourceVideo.src = '/video-phone.mp4';
+}
 $('guideBtn').onclick = () => {
   player.pause();
   $('guide').showModal();

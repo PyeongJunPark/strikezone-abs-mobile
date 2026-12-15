@@ -397,6 +397,32 @@ footer,
 #desktopAuto.enabled, #desktopAuto:hover {
   color: var(--mint);
 }
+#plateSetup {
+  flex: none;
+  border-color: #46eed06b;
+  background: #173537;
+  color: var(--mint);
+  min-height: 36px;
+  padding: 7px 13px;
+  font-size: 14px;
+  border-radius: 8px;
+}
+#plateSetup.first,
+#plateSetup:hover:enabled {
+  background: var(--mint);
+  color: #071c21;
+}
+#phonePreview {
+  overflow: hidden;
+  background: #050a11;
+  aspect-ratio: 16/9;
+}
+#phoneVideo {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
 @media (max-width: 980px) {
   .desktop-link {
     flex-wrap: wrap;
