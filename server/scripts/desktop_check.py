@@ -1,10 +1,12 @@
 """Explicit --self-test only: exercise a private loopback server with a synthetic clip."""
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
+from io import BytesIO
 import json
 import socket
 import struct
 import time
+import wave
 
 import cv2
 import numpy as np
@@ -33,6 +35,26 @@ def _send(sock, data):
         if stream.readline(32) != b'DUMP 4.5\n':
             raise RuntimeError('DUMP 명령 불일치')
     sock.sendall(struct.pack('!I', len(data)) + data)
+
+
+def _check_calls(port):
+    """Read the bundled clips from the same origin as WebView2 without playing them."""
+    durations = {}
+    for kind in ('strike', 'ball', 'unknown'):
+        conn = HTTPConnection(HOST, port, timeout=5)
+        try:
+            conn.request('GET', f'/demo/umpire/{kind}.wav')
+            with conn.getresponse() as response:
+                if response.status != 200 or response.headers.get_content_type() != 'audio/wav':
+                    raise RuntimeError(f'판정음 응답 오류 ({kind})')
+                with wave.open(BytesIO(response.read()), 'rb') as wav:
+                    frames = wav.getnframes()
+                    if not frames or not any(wav.readframes(frames)):
+                        raise RuntimeError(f'빈 판정음 ({kind})')
+                    durations[kind] = round(frames / wav.getframerate(), 3)
+        finally:
+            conn.close()
+    return durations
 
 
 def run_check(port, phone_port, output):
@@ -103,5 +125,5 @@ def run_check(port, phone_port, output):
     if not all(inference['executed'].get(task) for task in ('pose', 'ball')):
         raise RuntimeError('두 모델의 실제 실행 장치를 확인하지 못했습니다.')
     return dict(capture_bytes=clip['bytes'], decoded_frames=7, preview=result['preview'], history=True,
-                plate_memory=True, trigger_frame=result['trigger_frame'],
+                plate_memory=True, trigger_frame=result['trigger_frame'], voice_seconds=_check_calls(port),
                 inference=inference)

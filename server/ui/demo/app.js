@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { createPlayer } from './player.js';
+import { createUmpire } from './umpire.js';
 import {
   call,
   tone,
@@ -19,7 +20,7 @@ const calibrationUI = demoOnly ? null : await import('./calibration.js');
 
 const $ = (id) => document.getElementById(id);
 if (desktop) {
-  $('autoHelp').textContent = '같은 스마트폰 연결과 해상도에서 저장한 구도를 사용해 첫 프레임부터 분석해요. 타자가 크게 움직이면 직전의 안정된 자세로 존을 고정해요.';
+  $('autoHelp').textContent = '포구 후 Space를 한 번 누르면 영상 수신부터 판정까지 진행해요. 폰을 다시 연결해도 해상도가 같으면 마지막 홈플레이트를 사용해요.';
 }
 const all = (selector) => document.querySelectorAll(selector);
 for (const el of all('[data-icon]')) el.outerHTML = icon(el.dataset.icon);
@@ -44,8 +45,11 @@ let mode = desktop ? 'real' : 'sample',
   phone = {},
   online = false,
   refreshId = 0;
-let automatic = sessionStorage.getItem('abs.auto') === 'true';
-let voice = localStorage.getItem('abs.voice') === 'true';
+const savedAutomatic = sessionStorage.getItem('abs.auto');
+let automatic = savedAutomatic === null ? desktop : savedAutomatic === 'true';
+const umpire = createUmpire(notify);
+const savedVoice = localStorage.getItem('abs.voice');
+let voice = savedVoice === null ? desktop : savedVoice === 'true';
 
 const current = () => selected[mode];
 const list = () => (mode === 'sample' ? samples : real);
@@ -202,22 +206,22 @@ function renderHistory() {
   }
   if (!filtered.length) emptyLine($('rows'), records.length ? '조건에 맞는 판정이 없어요.' : historyMessage());
 }
-function showResult(r, announce = false) {
+// New judgments and explicit history selections share one call. Startup and
+// background list refreshes only update the view, so they stay silent.
+function showResult(r, animate = false) {
   selected[mode] = r;
   player.load(r);
   go('live');
-  if (announce) {
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      if (r.sample) player.toggle();
-      $('verdict').animate(
-        [
-          { opacity: 0, transform: 'scale(1.3)' },
-          { opacity: 1, transform: 'scale(1)' },
-        ],
-        { duration: 340, easing: 'ease-out' }
-      );
-    }
-    if (voice) speak(r);
+  if (voice) umpire.play(tone(r));
+  if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (r.sample) player.toggle();
+    $('verdict').animate(
+      [
+        { opacity: 0, transform: 'scale(1.3)' },
+        { opacity: 1, transform: 'scale(1)' },
+      ],
+      { duration: 340, easing: 'ease-out' }
+    );
   }
 }
 async function choose(r) {
@@ -347,7 +351,14 @@ function desktopStatus() {
     ? ['수신기 오류', phone.error]
     : ['영상 업로드 전용', '스마트폰 수신기가 꺼져 있어요. 저장한 영상은 분석할 수 있어요.'];
   if (phone.busy) return ['영상 수신 중', '스마트폰에서 직전 투구 영상을 가져오고 있어요.'];
-  if (phone.connected) return ['스마트폰 연결됨', '포구 직후 Space 키로 직전 약 4.5초를 가져오세요.'];
+  if (phone.connected) {
+    const hint = !automatic
+      ? '포구 직후 Space 키로 직전 약 4.5초를 가져오세요.'
+      : calibration.hasPlate()
+        ? '포구 후 Space 한 번으로 영상 수신부터 판정까지 진행해요.'
+        : 'Space로 첫 영상을 가져온 뒤 홈플레이트 양 끝을 찍고 Space를 누르세요.';
+    return ['스마트폰 연결됨', hint];
+  }
   return ['스마트폰 연결 대기', phone.error || '같은 Wi-Fi에서 스트존 앱에 노트북 IP를 입력하고 연결하세요.'];
 }
 function updateDesktopLink() {
@@ -358,14 +369,14 @@ function updateDesktopLink() {
   $('desktopIP').textContent = phone.host || '';
   if ($('desktopHint').textContent !== hint) $('desktopHint').textContent = hint;
   $('desktopHint').classList.toggle('warning', !!phone.error);
-  const needsSetup = automatic && phone.connected && !calibration.hasCamera(phone.connection_id);
+  const needsSetup = automatic && phone.connected && !calibration.hasPlate();
   $('desktopAuto').classList.toggle('enabled', automatic && !needsSetup);
-  $('desktopAutoLabel').textContent = !automatic ? '자동 분석 꺼짐' : needsSetup ? '자동 분석 · 구도 필요' : '자동 분석 켜짐';
+  $('desktopAutoLabel').textContent = !automatic ? '자동 분석 꺼짐' : needsSetup ? '자동 분석 · 첫 보정' : '자동 분석 켜짐';
   if (mode !== 'real' || current()) return;
   $('emptyTitle').textContent = label;
   $('emptyText').textContent = phone.connected
     ? needsSetup
-      ? '첫 영상에서 홈플레이트 위치를 확인하고 구도를 저장하세요.'
+      ? '홈플레이트는 처음 한 번만 지정하면 돼요. 다음 투구부터는 자동으로 분석해요.'
       : '투구 영상이 도착하면 스트라이크존과 공의 궤적을 확인할 수 있어요.'
     : online
       ? '스마트폰 대신 노트북에 저장된 투구 영상으로도 분석할 수 있어요.'
@@ -373,14 +384,15 @@ function updateDesktopLink() {
 }
 function updateCapture() {
   const sample = mode === 'sample';
+  const oneKey = desktop && automatic && calibration.hasPlate();
   $('capture').disabled = running || (!sample && !!phone.busy);
   $('captureText').textContent = sample
     ? '다음 투구 시연'
     : phone.busy
       ? '수신 중'
-      : phone.connected
-        ? '투구 영상 가져오기'
-        : '연결 정보 확인';
+      : !phone.connected
+        ? '연결 정보 확인'
+        : oneKey ? '가져와서 바로 판정' : '투구 영상 가져오기';
   $('capture').querySelector('kbd').hidden = !sample && !phone.connected;
   if (desktop) updateDesktopLink();
   else if (!sample && !current()) {
@@ -543,16 +555,18 @@ document.addEventListener('keydown', (e) => {
     e.metaKey ||
     e.altKey ||
     e.ctrlKey ||
-    page !== 'live' ||
+    (page !== 'live' && !(desktop && page === 'analysis' && !$('cal-editor').hidden)) ||
     running ||
     document.querySelector('dialog[open]')
   )
     return;
   if (e.target.closest('input,textarea,select,[contenteditable]')) return;
-  if (e.target.closest('button,a') && e.target.matches(':focus-visible') && e.target !== $('capture')) return;
+  if (e.target.closest('button,a') && e.target.matches(':focus-visible') &&
+      e.target !== $('capture') && e.target !== $('cal-analyze')) return;
   e.preventDefault();
   if (e.repeat) return;
-  if (document.fullscreenElement) player.toggle();
+  if (page === 'analysis') $('cal-analyze').click();
+  else if (document.fullscreenElement) player.toggle();
   else if (mode === 'sample' || phone.connected) capture();
 });
 
@@ -564,30 +578,19 @@ function updateVoice() {
   $('sound').innerHTML = icon(voice ? 'speaker' : 'muted');
 }
 function setVoice(value) {
-  voice = !!value && 'speechSynthesis' in window;
+  voice = !!value;
   localStorage.setItem('abs.voice', voice);
   updateVoice();
-  if (!voice) window.speechSynthesis?.cancel();
-  if (value && !voice) notify('이 브라우저는 음성을 지원하지 않아요.');
-}
-function speak(r) {
-  if (!window.speechSynthesis) return;
-  const utterance = new SpeechSynthesisUtterance(
-    { strike: '스트라이크', ball: '볼', unknown: '판단 불가' }[tone(r)]
-  );
-  utterance.lang = 'ko-KR';
-  utterance.onerror = (e) => {
-    if (!['canceled', 'interrupted'].includes(e.error))
-      notify('음성 출력에 실패했어요. 한국어 음성을 확인하세요.');
-  };
-  speechSynthesis.cancel();
-  speechSynthesis.speak(utterance);
+  if (!voice) umpire.stop();
 }
 $('sound').onclick = () => {
   setVoice(!voice);
-  if ('speechSynthesis' in window) notify(voice ? '음성 안내를 켰어요.' : '음성 안내를 껐어요.');
+  notify(voice ? '음성 안내를 켰어요.' : '음성 안내를 껐어요.');
 };
 $('voice').onchange = (e) => setVoice(e.target.checked);
+for (const button of all('[data-call-preview]')) {
+  button.onclick = () => umpire.play(button.dataset.callPreview);
+}
 $('auto').onchange = (e) => {
   automatic = e.target.checked;
   sessionStorage.setItem('abs.auto', automatic);

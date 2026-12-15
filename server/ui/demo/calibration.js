@@ -264,7 +264,7 @@ function markup() {
         </div>
       </div>
       <div class="cal-bottom">
-        ${desktop ? '<p>어느 장면에서 표시해도 첫 프레임부터 분석해요.</p>' : ''}
+        ${desktop ? '<p>홈플레이트를 표시한 뒤 Space를 누르세요.</p>' : ''}
         <button class="primary" id="cal-analyze">투구 분석하기 ${icon('arrowRight')}</button>
       </div>
     </aside>
@@ -494,7 +494,9 @@ export function setupCalibration(root, callbacks) {
           ? '영상 크기가 달라 이전 홈플레이트를 적용하지 않았어요.'
           : samePlate
             ? '점을 끌어 위치를 조정할 수 있어요.'
-            : '분석 시 홈플레이트를 기억해요. 다른 영역도 다시 쓰려면 구도를 저장하세요.';
+            : desktop
+              ? '분석하면 홈플레이트가 자동으로 저장돼요.'
+              : '분석 시 홈플레이트를 기억해요. 다른 영역도 다시 쓰려면 구도를 저장하세요.';
     }
     redraw();
   }
@@ -628,12 +630,15 @@ export function setupCalibration(root, callbacks) {
     return { width, height, plate_points, plate_corners };
   }
 
+  function cameraSnapshot() {
+    const { width, height, connection_id } = meta;
+    return { width, height, connection_id, marks: structuredClone(marks), manual: manual.checked };
+  }
+
   async function save() {
     const error = geometryError(marks, manual.checked);
     if (error) return notify(error);
-    const { width, height, connection_id } = meta;
-    const snapshot = { width, height, connection_id, marks: structuredClone(marks), manual: manual.checked };
-    if (await persist(plateSnapshot(), snapshot)) notify('홈플레이트와 이번 연결의 구도를 저장했어요.');
+    if (await persist(plateSnapshot(), cameraSnapshot())) notify('홈플레이트와 이번 연결의 구도를 저장했어요.');
   }
 
   function sessionCamera(next) {
@@ -818,6 +823,7 @@ export function setupCalibration(root, callbacks) {
       return notify('준비 자세는 투구 시작 전 5초 이내 프레임으로 선택하세요.');
     }
     const plate = isPhone(meta) ? plateSnapshot() : null;
+    const camera = desktop && plate ? cameraSnapshot() : null;
     // A late acceptance must not undo a newer manual save or reset.
     const atSubmission = memoryQueue;
     callbacks.onAnalyze(
@@ -828,7 +834,7 @@ export function setupCalibration(root, callbacks) {
         reference_frame: desktop ? null : reference,
         ...geometry(marks, manual.checked),
       },
-      plate ? () => atSubmission === memoryQueue && persist(plate) : undefined
+      plate ? () => atSubmission === memoryQueue && persist(plate, camera) : undefined
     );
   };
   el('save').onclick = save;
@@ -878,7 +884,12 @@ export function setupCalibration(root, callbacks) {
     },
     savedConfig(next) {
       const saved = sessionCamera(next);
-      return saved ? geometry(saved.marks, saved.manual) : null;
+      if (saved) return geometry(saved.marks, saved.manual);
+      if (!desktop || !matchPlate(next, remembered)) return null;
+      // After a restart or reconnect only the fixed home plate is reusable.
+      const restored = emptyMarks();
+      restorePlate(restored, remembered);
+      return geometry(restored, false);
     },
   };
 }

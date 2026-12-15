@@ -10,8 +10,9 @@ TARGET = ROOT / 'outputs' / 'pages' / 'strikezone-abs-mobile'
 
 # Keep the release independent of the contents of local analysis and upload folders.
 ASSETS = (
-    'app.js', 'icons.js', 'player.js', 'visualization.js', 'style.css',
+    'app.js', 'icons.js', 'player.js', 'umpire.js', 'visualization.js', 'style.css',
     'mark.svg', 'field.png',
+    'umpire/strike.wav', 'umpire/ball.wav', 'umpire/unknown.wav',
     'fonts/PretendardVariable.woff2', 'fonts/pretendard-license.txt',
     'fonts/barlow-condensed-latin-800-italic.woff2', 'fonts/barlow-license.txt',
 )

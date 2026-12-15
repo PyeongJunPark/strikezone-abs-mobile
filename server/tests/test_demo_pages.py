@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from build_demo_pages import build
+from build_demo_pages import UI, build
 
 
 class DemoPagesTests(unittest.TestCase):
@@ -27,6 +27,9 @@ class DemoPagesTests(unittest.TestCase):
                     self.assertTrue((script.parent / path).is_file(), path)
             self.assertFalse((out / 'demo/api.js').exists())
             self.assertFalse((out / 'demo/calibration.js').exists())
+            for name in ('strike.wav', 'ball.wav', 'unknown.wav'):
+                path = Path('demo/umpire') / name
+                self.assertEqual((out / path).read_bytes(), (UI / path).read_bytes())
 
     def test_extra_files_never_carry_over(self):
         with tempfile.TemporaryDirectory() as tmp:

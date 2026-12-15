@@ -55,6 +55,16 @@ class DesktopServerTests(unittest.TestCase):
         self.assertEqual(self.request(f'/media/{uid}/analysis.mp4', 206, {'Range': 'bytes=2-3'}),
                          ('video/mp4', b'cd'))
 
+    def test_umpire_audio(self):
+        ui = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sounds = ui / 'demo' / 'umpire'
+        sounds.mkdir(parents=True)
+        self.start(ui=ui)
+        for name in ('strike.wav', 'ball.wav', 'unknown.wav'):
+            (sounds / name).write_bytes(b'RIFF' + name.encode())
+            self.assertEqual(self.request('/demo/umpire/' + name, 206, {'Range': 'bytes=0-3'}),
+                             ('audio/wav', b'RIFF'))
+
     def test_legacy_ui(self):
         self.start(ui=None)
         self.assertEqual(self.request('/')[1], (SERVER / 'ui/judgment.html').read_bytes())

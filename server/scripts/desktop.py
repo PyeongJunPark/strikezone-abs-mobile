@@ -184,7 +184,9 @@ def run_app(folder, options):
                     raise RuntimeError('WebView2 startup timeout')
                 ready = window.evaluate_js(
                     "document.querySelector('#live [data-mode=real]').getAttribute('aria-pressed') === 'true' && "
-                    "!!document.getElementById('cal-zoom') && document.getElementById('cal-start').closest('.cal-section').hidden")
+                    "!!document.getElementById('cal-zoom') && document.getElementById('cal-start').closest('.cal-section').hidden && "
+                    "document.getElementById('voice').checked && document.querySelectorAll('[data-call-preview]').length === 2 && "
+                    "document.getElementById('desktopAuto').classList.contains('enabled')")
                 if not ready:
                     raise RuntimeError('Desktop UI did not initialize')
                 report['webview'] = True

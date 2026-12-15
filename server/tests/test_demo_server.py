@@ -81,6 +81,15 @@ class DemoServerTests(unittest.TestCase):
                 self.assertFalse(json.loads(self.call(port, '/api/demo/status')[2])['online'])
                 self.assertEqual(self.call(port, '/api/history')[0], 503)
 
+    def test_umpire_audio(self):
+        sounds = self.ui / 'demo' / 'umpire'
+        sounds.mkdir()
+        with running(create_server(0, ui=self.ui)) as port:
+            for name in ('strike.wav', 'ball.wav', 'unknown.wav'):
+                (sounds / name).write_bytes(b'RIFF' + name.encode())
+                status, headers, data = self.call(port, '/demo/umpire/' + name, headers={'Range': 'bytes=0-3'})
+                self.assertEqual((status, headers['Content-Type'], data), (206, 'audio/wav', b'RIFF'))
+
     def test_video_ranges(self):
         with running(ThreadingHTTPServer((HOST, 0), Upstream)) as up, running(create_server(0, up, self.ui)) as port:
             for url in ('/media/clip/analysis.mp4', '/demo/video.mp4'):

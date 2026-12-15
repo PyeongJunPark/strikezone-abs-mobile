@@ -19,7 +19,7 @@ HOST = '127.0.0.1'
 UI = Path(__file__).resolve().parents[1] / 'ui'
 CHUNK = 256 * 1024
 TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html; charset=utf-8',
-         '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.mp4': 'video/mp4'}
+         '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.wav': 'audio/wav'}
 
 
 def chunks(stream, length):

@@ -14,7 +14,7 @@ const clip = {
 const noop = () => {};
 
 // Exercise the same handlers the demo uses, without media files or a phone.
-async function mount(t, desktop = true) {
+async function mount(t, desktop = true, remembered = null) {
   const data = new Map();
   const storage = {
     getItem: (key) => data.get(key) ?? null,
@@ -42,7 +42,7 @@ async function mount(t, desktop = true) {
     requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, '/api/plate-memory');
-    if (!options.method) return Response.json(null);
+    if (!options.method) return Response.json(remembered);
     writes.push(JSON.parse(options.body));
     return Response.json({ ok: true });
   });
@@ -95,14 +95,19 @@ test('Desktop uses the first frame after seeking and keeps only accepted phone p
   assert.deepEqual(writes, [
     { width: 1280, height: 720, plate_points: config.plate_points, plate_corners: null },
   ]);
-  assert.equal(cal.hasCamera('A'), false);
+  assert.equal(cal.hasCamera('A'), true);
+  assert.deepEqual(cal.savedConfig(clip).plate_points, config.plate_points);
   await node('save').onclick();
   assert.equal(cal.hasCamera('A'), true);
   assert.equal(cal.hasCamera('B'), false);
   assert.deepEqual(cal.savedConfig(clip).plate_points, config.plate_points);
   const other = { ...clip, connection_id: 'B' };
   await cal.open(other);
-  assert.equal(cal.savedConfig(other), null);
+  assert.deepEqual(cal.savedConfig(other).plate_points, config.plate_points);
+  assert.equal(cal.savedConfig(other).pitcher_roi, null);
+  assert.equal(cal.savedConfig(other).manual_height, null);
+  assert.equal(cal.savedConfig({ ...clip, width: 720, height: 1280 }), null);
+  assert.equal(cal.savedConfig({ ...clip, source: 'upload' }), null);
   assert.equal(node('plate-badge').hidden, false);
   node('analyze').onclick();
   const pending = requests[1];
@@ -117,6 +122,24 @@ test('Desktop uses the first frame after seeking and keeps only accepted phone p
   assert.equal(cal.hasCamera('A'), false);
   assert.equal(cal.hasPlate(), false);
   assert.equal(writes.at(-1), null);
+});
+
+test('Desktop can analyze the next phone clip after restarting with only the plate file', async (t) => {
+  const plate = { width: 1280, height: 720, plate_points: [[560, 600], [650, 600]], plate_corners: null };
+  const { cal, writes } = await mount(t, true, plate);
+  assert.equal(cal.hasSaved(), false);
+  const next = { ...clip, connection_id: 'C' };
+  assert.deepEqual(cal.savedConfig(next), {
+    plate_points: plate.plate_points,
+    plate_corners: null,
+    pitcher_roi: null,
+    batter_roi: null,
+    manual_height: null,
+    fallback_height: null,
+  });
+  assert.equal(writes.length, 0);
+  await cal.clearSaved();
+  assert.equal(cal.savedConfig(next), null);
 });
 
 test('Ordinary web still requires a manually selected or suggested start', async (t) => {
