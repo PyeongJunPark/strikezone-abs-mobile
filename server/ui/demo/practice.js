@@ -212,6 +212,9 @@ $('speed').onclick = () => {
 
 function result(data, elapsed, clip) {
   const kind = tone(data);
+  const search = data.ball_search;
+  const scope = { recent: '최근 2.5초', expanded: '전체로 확장', full: '전체 구간' }[search?.mode];
+  if (scope) $('tag').textContent = `${cues[active].label} · 공 검출 ${scope}`;
   $('verdict').textContent = labels[kind];
   $('verdict').dataset.tone = kind;
   $('elapsed').textContent = (elapsed / 1000).toFixed(2) + '초';

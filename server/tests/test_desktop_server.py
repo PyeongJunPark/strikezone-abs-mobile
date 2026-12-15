@@ -82,6 +82,15 @@ class DesktopServerTests(unittest.TestCase):
             self.request('/api/history', 403, headers)
             self.request('/api/phone/capture', 403, headers, b'')
 
+    def test_phone_timing_requires_a_registered_capture(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertEqual(web.clip_source(folder), 'upload')
+        for raw in ['null', '[]', '{', '{"source":"upload"}', '{}']:
+            (folder / 'metadata.json').write_text(raw)
+            self.assertEqual(web.clip_source(folder), 'upload')
+        (folder / 'metadata.json').write_text('{"source":"phone"}')
+        self.assertEqual(web.clip_source(folder), 'phone')
+
     def test_busy_covers_phone_and_running_analysis(self):
         phone = Mock()
         self.start(phone=phone)

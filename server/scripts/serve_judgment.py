@@ -30,6 +30,15 @@ def register_clip(folder, **extra):
     return info
 
 
+def clip_source(folder):
+    """Missing or damaged capture metadata cannot establish the timing of a catch."""
+    try:
+        info = json.loads((folder / 'metadata.json').read_text(encoding='utf8'))
+    except (OSError, ValueError, RecursionError):
+        return 'upload'
+    return 'phone' if isinstance(info, dict) and info.get('source') == 'phone' else 'upload'
+
+
 def capture_phone_clip(root, phone):
     # A successful DUMP enters the same clip layout as a browser upload.
     folder = root/uuid.uuid4().hex
@@ -270,6 +279,11 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                     if not source.is_file():return self.reply({'error':'영상을 찾을 수 없습니다.'},404)
                     if self.path=='/api/pitch-start':
                         return self.reply(select_pitch_start(source,data.get('pitcher_roi'),data.get('batter_roi')))
+                    # Only a receiver capture has a known end-of-pitch timing.
+                    # Ignore source claims from the browser, including for older uploads.
+                    if data.get('trigger_source') == 'first_frame' and getattr(args, 'inference', None) is not None:
+                        data.pop('practice', None)
+                        data['source'] = clip_source(source.parent)
                     m=metadata(source);resolve_plate(data,m);validate_config(data,m)
                     # Each run has its own directory; recalibration never overwrites a running job.
                     job=uuid.uuid4().hex;folder=root/job;folder.mkdir()

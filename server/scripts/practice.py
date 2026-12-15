@@ -108,7 +108,7 @@ class Practice:
             jobs[job] = dict(status='done', **stamp, replay_ready=False,
                              elapsed=round(perf_counter()-began, 3),
                              **{k: result.get(k) for k in ('preview', 'reason', 'confidence',
-                                 'zone', 'position', 'inference', 'zone_session')})
+                                 'zone', 'position', 'inference', 'zone_session', 'ball_search')})
             self.busy.release()
 
         try:

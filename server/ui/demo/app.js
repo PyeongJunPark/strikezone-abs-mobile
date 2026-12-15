@@ -271,6 +271,11 @@ $('details').onclick = () => {
       pose_median: '관절 중앙값',
     };
     pairs.push(['존 높이', zoneOf(r) ? heights[r.zone_session?.height_source] || '미확인' : '미확인']);
+    const search = r.ball_search;
+    if (search?.mode === 'recent' || search?.mode === 'expanded') {
+      const scope = search.mode === 'recent' ? '최근 2.5초' : '전체 구간으로 확장';
+      pairs.push(['공 검출', `${scope} · ${search.detected_frames}프레임`]);
+    }
     const stance = r.zone_session;
     if (desktop && stance?.lock_reason === 'sustained_pose_motion' && stance.stable_frame_range) {
       const [first, last] = stance.stable_frame_range;
