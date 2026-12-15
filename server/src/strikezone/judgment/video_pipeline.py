@@ -164,7 +164,8 @@ class VideoPipeline:
         result['plate_calibration']=plate_summary(calibration) if calibration else None
         result.update(zone_session=session.snapshot(),metadata=meta,trigger_frame=trigger,clip_start_frame=start,clip_end_frame=stop,
                       track=track,pose_frames=poses,zone_frames=states,track_source='cached_reviewed_track' if cached_track is not None else 'fresh_model_detection',
-                      manual_pitch_start=True,frame_read_mode='sequential_decode',selection_mode='manual_batter_roi' if config.get('batter_roi') else 'auto_heuristic',size_measurements=sizes)
+                      manual_pitch_start=config.get('trigger_source') != 'pitcher_motion',
+                      frame_read_mode='sequential_decode',selection_mode='manual_batter_roi' if config.get('batter_roi') else 'auto_heuristic',size_measurements=sizes)
         (output/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf8')
         (output/'detections.json').write_text(json.dumps(detections),encoding='utf8')
         self.render(images,poses,states,track,result,points,output,progress,calibration)

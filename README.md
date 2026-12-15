@@ -2,7 +2,7 @@
 
 팀 작업 절차와 브랜치·리뷰 규칙은 [협업 가이드](CONTRIBUTING.md)를 참고하세요.
 
-현재 구현된 영상 업로드·참고 판정 기능은 [로컬 웹 준비 및 실행 안내](docs/local-judgment-web.md)를 참고하세요. 의존성, 공개 모델 다운로드, FFmpeg 준비 방법을 포함합니다.
+스마트폰에서 직전 투구를 가져오거나 영상 파일을 업로드해 분석하는 방법은 [로컬 판정 웹 실행 안내](docs/local-judgment-web.md)를 참고하세요. 모델과 FFmpeg를 준비한 뒤 PowerShell에서 `./scripts/start-phone-judgment.ps1`을 실행하면 웹과 스마트폰 수신기가 함께 시작됩니다.
 
 ### 스마트폰을 이용한 사회인야구 ABS 판독기 · 스트존
 

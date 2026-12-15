@@ -1,7 +1,8 @@
-"""Loopback-only upload, calibration and offline reference judgment UI."""
+"""Local judgment UI with optional Android TCP clip capture."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
 import re
@@ -9,20 +10,39 @@ import sys
 import uuid
 from urllib.parse import urlparse, parse_qs
 
+import cv2
+
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from strikezone.judgment.video_pipeline import VideoPipeline, metadata, resolve_plate, validate_config, read_video_frames
+from strikezone.pose.clip_start import select_pitch_start
+from strikezone.transport.phone_receiver import PhoneReceiver
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--pose-model',type=Path,required=True)
-    parser.add_argument('--ball-model',type=Path,required=True)
-    parser.add_argument('--ffmpeg',type=Path,required=True)
-    parser.add_argument('--output',type=Path,default=Path('outputs/local-judgment'))
-    parser.add_argument('--device',default='cpu');parser.add_argument('--port',type=int,default=8785)
-    args=parser.parse_args()
-    for p in (args.pose_model,args.ball_model,args.ffmpeg):
-        if not p.is_file():parser.error(f'Missing file: {p}')
+def register_clip(folder, **extra):
+    info = dict(id=folder.name, **metadata(folder/'upload.mp4'), **extra)
+    (folder/'metadata.json').write_text(json.dumps(info), encoding='utf8')
+    return info
+
+
+def capture_phone_clip(root, phone):
+    # A successful DUMP enters the same clip layout as a browser upload.
+    folder = root/uuid.uuid4().hex
+    path = folder/'upload.mp4'
+    try:
+        transfer = phone.capture(path)
+        read_video_frames(path, 0, 1)
+        return register_clip(folder, source='phone', connection_id=transfer['connection_id'],
+                             bytes=transfer['payload_length'])
+    except Exception:
+        # Remove only this failed request's files, never a previous capture.
+        path.unlink(missing_ok=True)
+        (folder/'metadata.json').unlink(missing_ok=True)
+        if folder.exists() and not any(folder.iterdir()):
+            folder.rmdir()
+        raise
+
+
+def create_server(args, phone=None):
     root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
     jobs={};pool=ThreadPoolExecutor(max_workers=1);pipeline=None
 
@@ -37,8 +57,12 @@ def main():
         except Exception as exc:jobs[job]=dict(status='error',message=str(exc))
 
     class Handler(BaseHTTPRequestHandler):
+        def log_request(self, code='-', size='-'):
+            if self.path != '/api/phone/status':
+                super().log_request(code, size)
+
         def reply(self,value,status=200):
-            body=json.dumps(value,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+            body=json.dumps(value,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
 
         def file(self,path,mime):
             if not path.is_file():return self.reply({'error':'파일 없음'},404)
@@ -64,7 +88,11 @@ def main():
 
         def do_GET(self):
             parsed=urlparse(self.path);path=parsed.path
-            if path=='/':return self.file(Path(__file__).resolve().parents[1]/'ui/judgment.html','text/html; charset=utf-8')
+            ui=Path(__file__).resolve().parents[1]/'ui'
+            if path=='/':return self.file(ui/'judgment.html','text/html; charset=utf-8')
+            if path=='/judgment.js':return self.file(ui/'judgment.js','text/javascript; charset=utf-8')
+            if path=='/api/phone/status':
+                return self.reply(phone.status() if phone else dict(enabled=False,connected=False,busy=False))
             if path=='/api/history':
                 items=[]
                 for p in sorted(root.glob('*/result.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:30]:
@@ -74,7 +102,6 @@ def main():
                 return self.reply(items)
             if path=='/api/frame':
                 try:
-                    import cv2
                     q=parse_qs(parsed.query);uid=q['id'][0];frame=int(q['frame'][0])
                     if not re.fullmatch('[0-9a-f]{32}',uid):raise ValueError('잘못된 영상 ID')
                     src=root/uid/'upload.mp4';m=metadata(src)
@@ -84,17 +111,30 @@ def main():
                 except (ValueError,KeyError) as exc:return self.reply({'error':str(exc)},400)
             match=re.fullmatch('/api/jobs/([0-9a-f]{32})',path)
             if match:return self.reply(jobs.get(match[1],{'status':'unknown'}))
-            match=re.fullmatch('/media/([0-9a-f]{32})/(upload.mp4|analysis.mp4|poster.jpg|result.json|config.json)',path)
+            match=re.fullmatch(r'/media/([0-9a-f]{32})/(upload\.mp4|analysis\.mp4|poster\.jpg|result\.json|config\.json)',path)
             if match:
                 uid,name=match.groups();mime='video/mp4' if name.endswith('mp4') else ('image/jpeg' if name.endswith('jpg') else 'application/json');return self.file(root/uid/name,mime)
             return self.reply({'error':'찾을 수 없음'},404)
 
         def do_POST(self):
             origin=self.headers.get('Origin')
-            if origin and origin not in (f'http://127.0.0.1:{args.port}',f'http://localhost:{args.port}'):
+            hosts=(f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}')
+            if self.headers.get('Host') not in hosts or (origin and origin not in tuple('http://'+host for host in hosts)):
                 return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
             try:
                 length=int(self.headers.get('Content-Length','0'))
+                if self.path=='/api/phone/capture':
+                    if not phone:return self.reply({'error':'스마트폰 수신 모드가 꺼져 있습니다.'},409)
+                    if self.headers.get_content_type()!='application/json' or length!=0:
+                        return self.reply({'error':'잘못된 영상 요청입니다.'},400)
+                    try:
+                        return self.reply(capture_phone_clip(root,phone))
+                    except RuntimeError as exc:
+                        return self.reply({'error':str(exc)},409)
+                    except TimeoutError:
+                        return self.reply({'error':'영상 수신 시간이 초과됐습니다. 앱에서 다시 연결하세요.'},504)
+                    except (OSError,ValueError,cv2.error) as exc:
+                        return self.reply({'error':f'영상 수신 실패. {exc}'},502)
                 if self.path=='/api/upload':
                     if self.headers.get('Content-Type')!='application/octet-stream' or not 0<length<=1024**3:raise ValueError('1GB 이하 영상 파일을 선택하세요.')
                     uid=uuid.uuid4().hex;folder=root/uid;folder.mkdir();src=folder/'upload.mp4'
@@ -104,20 +144,58 @@ def main():
                             chunk=self.rfile.read(min(1024*1024,remaining))
                             if not chunk:raise ValueError('업로드가 중단되었습니다.')
                             f.write(chunk);remaining-=len(chunk)
-                    m=metadata(src);(folder/'metadata.json').write_text(json.dumps(m));return self.reply(dict(id=uid,**m))
-                if self.path=='/api/analyze':
+                    return self.reply(register_clip(folder,source='upload'))
+                if self.path in ('/api/analyze','/api/pitch-start'):
                     if not 0<length<=32768:raise ValueError('요청 크기 오류')
                     data=json.loads(self.rfile.read(length));uid=data['id']
                     if not re.fullmatch('[0-9a-f]{32}',uid):raise ValueError('잘못된 영상 ID')
-                    source=root/uid/'upload.mp4';m=metadata(source);resolve_plate(data,m);validate_config(data,m)
+                    source=root/uid/'upload.mp4'
+                    if not source.is_file():return self.reply({'error':'영상을 찾을 수 없습니다.'},404)
+                    if self.path=='/api/pitch-start':
+                        return self.reply(select_pitch_start(source,data.get('pitcher_roi'),data.get('batter_roi')))
+                    m=metadata(source);resolve_plate(data,m);validate_config(data,m)
                     # Each run has its own directory; recalibration never overwrites a running job.
                     job=uuid.uuid4().hex;folder=root/job;folder.mkdir();jobs[job]={'status':'queued','message':'분석 대기'}
                     pool.submit(run_job,job,source,data,folder);return self.reply({'job':job},202)
                 return self.reply({'error':'찾을 수 없음'},404)
             except (ValueError,KeyError,TypeError,OSError) as exc:return self.reply({'error':str(exc)},400)
 
-    print(f'http://127.0.0.1:{args.port}',flush=True)
-    ThreadingHTTPServer(('127.0.0.1',args.port),Handler).serve_forever()
+    class JudgmentServer(ThreadingHTTPServer):
+        def server_close(self):
+            super().server_close()
+            if phone:phone.close()
+            pool.shutdown(wait=True, cancel_futures=True)
+
+    return JudgmentServer(('127.0.0.1',args.port),Handler)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pose-model',type=Path,required=True)
+    parser.add_argument('--ball-model',type=Path,required=True)
+    parser.add_argument('--ffmpeg',type=Path,required=True)
+    parser.add_argument('--output',type=Path,default=Path('outputs/local-judgment'))
+    parser.add_argument('--device',default='cpu');parser.add_argument('--port',type=int,default=8785)
+    parser.add_argument('--phone-host',type=IPv4Address,help='Enable DUMP on this laptop Wi-Fi IPv4 address')
+    parser.add_argument('--phone-port',type=int,default=9999)
+    args=parser.parse_args()
+    for p in (args.pose_model,args.ball_model,args.ffmpeg):
+        if not p.is_file():parser.error(f'Missing file: {p}')
+    if args.phone_host and (args.phone_host.is_unspecified or args.phone_host.is_multicast):
+        parser.error('노트북에서 사용 중인 Wi-Fi IPv4 주소를 지정하세요.')
+    phone=PhoneReceiver(str(args.phone_host),args.phone_port) if args.phone_host else None
+    with create_server(args,phone) as server:
+        if phone:
+            try:
+                phone.start()
+            except OSError as exc:
+                parser.error(f'스마트폰 수신기를 열 수 없습니다. IP를 확인하고 기존 수신기를 종료하세요. {exc}')
+            print(f'스트존 앱 연결 주소  {phone.host}  (TCP {phone.port})')
+        print(f'http://127.0.0.1:{server.server_port}',flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__=='__main__':main()

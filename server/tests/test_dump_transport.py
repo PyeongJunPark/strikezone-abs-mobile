@@ -26,7 +26,28 @@ class TestDumpReceiverTransport(unittest.TestCase):
     def test_loopback_dump_transfer(self):
         """로컬 루프백에서 DUMP 명령부터 MP4 수신까지 확인한다."""
         received_commands = []
-        payload_data = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00isommp42" + b"TEST_PAYLOAD" * 1024
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            # OpenCV가 없으면 수신기도 ftyp 서명만 확인한다.
+            payload_data = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00isommp42" + b"TEST_PAYLOAD" * 1024
+        else:
+            source = self.test_dir / "source.mp4"
+            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"mp4v"), 30, (64, 64))
+            try:
+                if not writer.isOpened():
+                    self.skipTest("OpenCV mp4v encoder unavailable")
+                writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+            finally:
+                writer.release()
+            capture = cv2.VideoCapture(str(source))
+            try:
+                if not capture.read()[0]:
+                    self.skipTest("OpenCV cannot decode the source MP4")
+            finally:
+                capture.release()
+            payload_data = source.read_bytes()
 
         def mock_client_thread():
             time.sleep(0.1)

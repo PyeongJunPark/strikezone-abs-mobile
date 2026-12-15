@@ -42,8 +42,11 @@ class DumpReceiver:
         command = f"DUMP {duration_seconds:.1f}\n".encode("ascii")
         self.client_socket.sendall(command)
 
-    def receive_mp4_payload(self, output_path: Path, timeout: float = 5.0) -> Dict[str, Any]:
-        """4바이트 Big-Endian 길이 헤더와 MP4 페이로드를 수신한다."""
+    def receive_mp4_payload(
+        self, output_path: Path, timeout: float = 5.0, *,
+        max_payload_bytes: Optional[int] = None, deadline: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """길이 헤더와 MP4를 수신한다. deadline은 선택적인 monotonic 절대 시각이다."""
         if not self.client_socket:
             raise RuntimeError("No client connected.")
 
@@ -51,13 +54,15 @@ class DumpReceiver:
         start_time = time.perf_counter()
 
         # 길이 헤더는 4바이트 Big-Endian 부호 없는 정수로 해석한다.
-        header_bytes = self._read_exact(4)
+        header_bytes = self._read_exact(4, deadline)
         if len(header_bytes) != 4:
             raise ConnectionError("Client disconnected before sending a complete payload length header.")
 
         payload_length = struct.unpack("!I", header_bytes)[0]
         if payload_length <= 0:
             raise ValueError(f"Invalid payload length: {payload_length}")
+        if max_payload_bytes is not None and payload_length > max_payload_bytes:
+            raise ValueError(f"영상 크기가 수신 한도를 초과했습니다 ({payload_length} bytes).")
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -73,7 +78,7 @@ class DumpReceiver:
                 temp_path = Path(f.name)
                 while bytes_received < payload_length:
                     to_read = min(chunk_size, payload_length - bytes_received)
-                    chunk = self.client_socket.recv(to_read)
+                    chunk = self._recv(to_read, deadline)
                     if not chunk:
                         raise ConnectionError(
                             f"Connection lost while reading payload. Expected {payload_length} bytes, got {bytes_received}."
@@ -95,11 +100,19 @@ class DumpReceiver:
             "transfer_speed_mb_s": round(speed_mb_s, 2),
         }
 
-    def _read_exact(self, num_bytes: int) -> bytes:
+    def _recv(self, num_bytes: int, deadline: Optional[float]) -> bytes:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("영상 수신 시간이 초과되었습니다.")
+            self.client_socket.settimeout(min(remaining, self.client_socket.gettimeout()))
+        return self.client_socket.recv(num_bytes)
+
+    def _read_exact(self, num_bytes: int, deadline: Optional[float] = None) -> bytes:
         """클라이언트 소켓에서 num_bytes바이트를 채울 때까지 읽는다."""
         data = bytearray()
         while len(data) < num_bytes:
-            packet = self.client_socket.recv(num_bytes - len(data))
+            packet = self._recv(num_bytes - len(data), deadline)
             if not packet:
                 break
             data.extend(packet)
