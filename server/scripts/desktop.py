@@ -1,0 +1,232 @@
+"""Windows entry point for the existing phone receiver, judgment server, and local UI."""
+
+import argparse
+from contextlib import contextmanager
+import ctypes
+from http.client import HTTPConnection, HTTPException
+from ipaddress import IPv4Address
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import traceback
+
+
+ROOT = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[2]))
+UI = ROOT / 'server' / 'ui'
+TITLE = 'STRIKEZONE ABS'
+LOCAL = '127.0.0.1'
+
+
+def resources(output):
+    ffmpeg = ROOT / 'tools' / 'ffmpeg.exe'
+    if not getattr(sys, 'frozen', False):
+        from imageio_ffmpeg import get_ffmpeg_exe
+        ffmpeg = Path(get_ffmpeg_exe())
+    args = argparse.Namespace(
+        output=output, port=0, device='cpu', ffmpeg=ffmpeg,
+        pose_model=ROOT / 'models' / 'pose.pt', ball_model=ROOT / 'models' / 'ball.pt')
+    for file in (UI / 'demo.html', ffmpeg, args.pose_model, args.ball_model):
+        if not file.is_file():
+            raise FileNotFoundError(f'필요한 파일을 찾지 못했습니다. {file}')
+    return args
+
+
+def compatible_server(port=8785):
+    """Only attach to a receiver already listening on the legacy judgment endpoint."""
+    conn = HTTPConnection(LOCAL, port, timeout=1)
+    try:
+        conn.request('GET', '/api/phone/status')
+        with conn.getresponse() as res:
+            if res.status != 200 or res.headers.get_content_type() != 'application/json':
+                return False
+            data = json.loads(res.read(8192))
+            if not isinstance(data, dict) or data.get('enabled') is not True:
+                return False
+            IPv4Address(data.get('host'))
+            return (data.get('port') == 9999
+                    and isinstance(data.get('connected'), bool)
+                    and isinstance(data.get('busy'), bool)
+                    and 'connection_id' in data and 'peer' in data)
+    except (OSError, ValueError, HTTPException, TypeError):
+        return False
+    finally:
+        conn.close()
+
+
+def wifi_addresses():
+    # pythonnet is also used by the Windows WebView2 renderer.
+    import clr
+    clr.AddReference('System')
+    from System.Net.NetworkInformation import NetworkInterface, NetworkInterfaceType, OperationalStatus
+    from System.Net.Sockets import AddressFamily
+
+    found = []
+    for net in NetworkInterface.GetAllNetworkInterfaces():
+        if net.OperationalStatus != OperationalStatus.Up or net.NetworkInterfaceType != NetworkInterfaceType.Wireless80211:
+            continue
+        for addr in net.GetIPProperties().UnicastAddresses:
+            if addr.Address.AddressFamily == AddressFamily.InterNetwork:
+                ip = IPv4Address(str(addr.Address))
+                if not (ip.is_link_local or ip.is_loopback or ip.is_unspecified):
+                    found.append(str(ip))
+    return list(dict.fromkeys(found))
+
+
+def select_host(addresses, requested=None):
+    if requested:
+        if requested not in addresses:
+            return None, '선택한 IP를 사용할 수 없어요. 노트북의 Wi-Fi 주소를 확인하세요.'
+        return requested, None
+    if not addresses:
+        return None, '노트북과 스마트폰을 같은 Wi-Fi에 연결하고 프로그램을 다시 실행하세요.'
+    if len(addresses) != 1:
+        return None, 'Wi-Fi 주소가 여러 개예요. 사용할 주소를 --phone-host 옵션으로 지정하세요.'
+    return addresses[0], None
+
+
+def local_server(output, requested_host=None, check=False):
+    """In standalone mode the UI and the API share one private HTTP port."""
+    from serve_judgment import create_server, PhoneReceiver
+    args = resources(output)
+    host, error = (LOCAL, None) if check else select_host(wifi_addresses(), requested_host)
+    phone = None
+    if host:
+        phone = PhoneReceiver(host, 0 if check else 9999)
+        try:
+            phone.start()
+        except OSError as exc:
+            phone.close()
+            if check:
+                raise
+            phone = None
+            error = f'{host}:9999에서 연결을 열 수 없어요. 다른 수신기가 실행 중인지 확인하세요.'
+            print(exc, file=sys.stderr)
+    try:
+        return create_server(args, phone, demo_ui=UI, phone_error=error), phone
+    except BaseException:
+        if phone:
+            phone.close()
+        raise
+
+
+@contextmanager
+def running_server(output, requested_host=None, check=False):
+    if not check and not requested_host and compatible_server():
+        # Keep an already connected Android socket and any in-progress work alive.
+        from serve_demo import create_server
+        server, phone = create_server(0, upstream_port=8785, ui=UI), None
+        print('Using existing local judgment server on 8785')
+    else:
+        server, phone = local_server(output, requested_host, check)
+        print('Using bundled judgment server')
+    with server:
+        thread = threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True)
+        thread.start()
+        try:
+            yield server, phone
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def show_error(message):
+    ctypes.windll.user32.MessageBoxW(None, str(message), TITLE, 0x10)
+
+
+@contextmanager
+def single_instance():
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = kernel.CreateMutexW(None, False, r'Local\StrikeZoneABS.Desktop')
+    already_open = ctypes.get_last_error() == 183
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield not already_open
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def run_app(folder, options):
+    (folder / 'yolo').mkdir(exist_ok=True)
+    os.environ.update(YOLO_CONFIG_DIR=str(folder / 'yolo'), YOLO_OFFLINE='true',
+                      YOLO_AUTOINSTALL='false', MPLCONFIGDIR=str(folder / 'matplotlib'))
+    import webview
+    check = bool(options.self_test)
+    with running_server(folder / 'judgments', options.phone_host, check) as (server, phone):
+        url = f'http://{LOCAL}:{server.server_port}/?desktop=1'
+        webview.settings['ALLOW_DOWNLOADS'] = True
+        window = webview.create_window(TITLE, url, width=1366, height=860, min_size=(850, 600),
+                                       background_color='#0a1018', hidden=check)
+        report = {}
+
+        def closing():
+            if not check and getattr(server, 'is_busy', lambda: False)():
+                ctypes.windll.user32.MessageBoxW(
+                    None, '영상 수신 또는 분석이 진행 중입니다. 완료 후 다시 닫아 주세요.', TITLE, 0x40)
+                return False
+
+        def diagnose():
+            try:
+                from desktop_check import run_check
+                if not window.events.loaded.wait(40):
+                    raise RuntimeError('WebView2 startup timeout')
+                ready = window.evaluate_js(
+                    "document.querySelector('#live [data-mode=real]').getAttribute('aria-pressed') === 'true'")
+                if not ready:
+                    raise RuntimeError('Desktop UI did not initialize')
+                report['webview'] = True
+                report.update(run_check(server.server_port, phone.port, folder / 'judgments'))
+                report['ok'] = True
+            except Exception:
+                report['error'] = traceback.format_exc()
+            finally:
+                window.destroy()
+
+        window.events.closing += closing
+        webview.start(diagnose if check else None, gui='edgechromium', private_mode=True,
+                      storage_path=str(folder / 'webview'), debug=False)
+        if check:
+            options.self_test.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+            return 0 if report.get('ok') else 1
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--phone-host', help='Local Wi-Fi IPv4 address on a multi-adapter laptop')
+    parser.add_argument('--self-test', type=Path, metavar='REPORT', help='Run an isolated offline Windows test')
+    options = parser.parse_args()
+    home = Path(os.environ['LOCALAPPDATA']) / 'StrikeZoneABS'
+    home.mkdir(parents=True, exist_ok=True)
+    log = home / ('check.log' if options.self_test else 'desktop.log')
+    if sys.stdout is None or sys.stderr is None:
+        sys.stdout = sys.stderr = log.open('w', encoding='utf-8', buffering=1)
+    try:
+        if options.self_test:
+            options.self_test = options.self_test.resolve()
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                return run_app(Path(tmp), options)
+        with single_instance() as first:
+            if not first:
+                ctypes.windll.user32.MessageBoxW(None, '스트존이 이미 실행 중입니다.', TITLE, 0x40)
+                return 0
+            return run_app(home, options)
+    except Exception as exc:
+        traceback.print_exc()
+        if options.self_test:
+            options.self_test.write_text(json.dumps({'error': traceback.format_exc()}, ensure_ascii=False), encoding='utf-8')
+        else:
+            show_error(f'스트존을 실행할 수 없습니다.\n{exc}\n\nMicrosoft Edge WebView2 런타임을 확인하세요.\n{log}')
+        return 1
+
+
+if __name__ == '__main__':
+    multiprocessing.freeze_support()
+    sys.exit(main())

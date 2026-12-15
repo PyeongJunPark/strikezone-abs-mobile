@@ -7,8 +7,9 @@ import json
 from pathlib import Path
 import re
 import sys
+from threading import Lock
 import uuid
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 import cv2
 
@@ -42,9 +43,24 @@ def capture_phone_clip(root, phone):
         raise
 
 
-def create_server(args, phone=None):
+DEMO_MIME = {
+    '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+    '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
+    '.jpg': 'image/jpeg', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8',
+}
+
+
+def create_server(args, phone=None, *, demo_ui=None, phone_error=None):
     root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
     jobs={};pool=ThreadPoolExecutor(max_workers=1);pipeline=None
+    if demo_ui is not None:
+        demo_ui = Path(demo_ui).resolve()
+    lock = Lock()
+    pending = set()
+
+    def finished(item):
+        with lock:
+            pending.discard(item)
 
     def run_job(job,source,config,folder):
         nonlocal pipeline
@@ -57,8 +73,27 @@ def create_server(args, phone=None):
         except Exception as exc:jobs[job]=dict(status='error',message=str(exc))
 
     class Handler(BaseHTTPRequestHandler):
+        def local_request(self):
+            port = self.server.server_port
+            host = self.headers.get('Host')
+            return (host in (f'127.0.0.1:{port}', f'localhost:{port}')
+                    and len(self.headers.get_all('Host', [])) == 1
+                    and self.headers.get_all('Origin', []) in ([], [f'http://{host}'])
+                    and self.headers.get('Sec-Fetch-Site') not in ('cross-site', 'same-site'))
+
+        def demo_asset(self, name):
+            # Only the UI's asset tree, including on Windows (no drives, ADS or UNC paths).
+            name = unquote(name)
+            if all(re.fullmatch(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]*', part) for part in name.split('/')):
+                assets = demo_ui / 'demo'
+                file = (assets / name).resolve()
+                mime = DEMO_MIME.get(file.suffix.lower())
+                if mime and file.is_relative_to(assets):
+                    return self.file(file, mime)
+            return self.reply({'error': '파일 없음'}, 404)
+
         def log_request(self, code='-', size='-'):
-            if self.path != '/api/phone/status':
+            if self.path != '/api/phone/status' and sys.stderr is not None:
                 super().log_request(code, size)
 
         def reply(self,value,status=200):
@@ -88,11 +123,23 @@ def create_server(args, phone=None):
 
         def do_GET(self):
             parsed=urlparse(self.path);path=parsed.path
+            if demo_ui is not None:
+                if not self.local_request():
+                    return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
+                if path == '/':
+                    return self.file(demo_ui / 'demo.html', 'text/html; charset=utf-8')
+                if path.startswith('/demo/'):
+                    return self.demo_asset(path[6:])
             ui=Path(__file__).resolve().parents[1]/'ui'
             if path=='/':return self.file(ui/'judgment.html','text/html; charset=utf-8')
             if path=='/judgment.js':return self.file(ui/'judgment.js','text/javascript; charset=utf-8')
             if path=='/api/phone/status':
-                return self.reply(phone.status() if phone else dict(enabled=False,connected=False,busy=False))
+                if phone:
+                    return self.reply(phone.status())
+                status = dict(enabled=False, connected=False, busy=False)
+                if phone_error:
+                    status['error'] = str(phone_error)
+                return self.reply(status)
             if path=='/api/history':
                 items=[]
                 for p in sorted(root.glob('*/result.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:30]:
@@ -117,6 +164,16 @@ def create_server(args, phone=None):
             return self.reply({'error':'찾을 수 없음'},404)
 
         def do_POST(self):
+            if demo_ui is not None and not self.local_request():
+                return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
+            with lock:
+                pending.add(self)
+            try:
+                return self.handle_post()
+            finally:
+                finished(self)
+
+        def handle_post(self):
             origin=self.headers.get('Origin')
             hosts=(f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}')
             if self.headers.get('Host') not in hosts or (origin and origin not in tuple('http://'+host for host in hosts)):
@@ -156,11 +213,22 @@ def create_server(args, phone=None):
                     m=metadata(source);resolve_plate(data,m);validate_config(data,m)
                     # Each run has its own directory; recalibration never overwrites a running job.
                     job=uuid.uuid4().hex;folder=root/job;folder.mkdir();jobs[job]={'status':'queued','message':'분석 대기'}
-                    pool.submit(run_job,job,source,data,folder);return self.reply({'job':job},202)
+                    future = pool.submit(run_job, job, source, data, folder)
+                    with lock:
+                        pending.add(future)
+                    future.add_done_callback(finished)
+                    return self.reply({'job':job},202)
                 return self.reply({'error':'찾을 수 없음'},404)
             except (ValueError,KeyError,TypeError,OSError) as exc:return self.reply({'error':str(exc)},400)
 
     class JudgmentServer(ThreadingHTTPServer):
+        def is_busy(self):
+            # POST spans receiving and validation; submitted analysis outlives its HTTP request.
+            with lock:
+                if pending:
+                    return True
+            return bool(phone and phone.status().get('busy'))
+
         def server_close(self):
             super().server_close()
             if phone:phone.close()

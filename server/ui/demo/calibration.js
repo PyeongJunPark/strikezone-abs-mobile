@@ -521,6 +521,10 @@ export function setupCalibration(root, callbacks) {
     reset,
     clearSaved,
     hasSaved: () => Boolean(savedCamera()),
+    hasPitcher(connectionId) {
+      const saved = savedCamera();
+      return !!saved && saved.connection_id === connectionId && saved.marks.pitcher.length === 2;
+    },
     savedConfig(next) {
       const saved = matchCamera(next);
       return saved ? geometry(saved.marks, saved.manual) : null;

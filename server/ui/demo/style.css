@@ -339,6 +339,67 @@ footer,
   color: var(--mint);
   background: #173537;
 }
+.desktop-link,
+.desktop-address,
+#desktopAuto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.desktop-link {
+  margin-bottom: 14px;
+  padding: 9px 15px;
+  color: var(--sub);
+  font-size: 14px;
+  gap: 18px;
+}
+.desktop-address {
+  flex-shrink: 0;
+  padding-right: 18px;
+  border-right: 1px solid var(--line);
+}
+.desktop-link .icon {
+  width: 17px;
+  height: 17px;
+}
+#desktopIP {
+  color: var(--ink);
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+#desktopHint {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+#desktopHint.warning {
+  color: #ffca83;
+}
+#desktopAuto {
+  margin-left: auto;
+  padding: 5px 0;
+  font-weight: 650;
+  white-space: nowrap;
+  gap: 5px;
+}
+#desktopAuto.enabled, #desktopAuto:hover {
+  color: var(--mint);
+}
+@media (max-width: 980px) {
+  .desktop-link {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    font-size: 13px;
+  }
+  .desktop-address {
+    border: none;
+    padding: 0;
+  }
+  #desktopHint {
+    order: 1;
+    width: 100%;
+  }
+}
 .board {
   display: grid;
   grid-template-columns: minmax(0, 2.1fr) minmax(307px, 1fr);

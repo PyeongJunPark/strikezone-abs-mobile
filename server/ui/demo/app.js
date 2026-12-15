@@ -13,6 +13,7 @@ import {
 
 // The exported site has neither a judgment server nor its client modules.
 const demoOnly = document.documentElement.hasAttribute('data-demo-only');
+const desktop = !demoOnly && new URLSearchParams(location.search).get('desktop') === '1';
 const api = demoOnly ? null : await import('./api.js');
 const calibrationUI = demoOnly ? null : await import('./calibration.js');
 
@@ -32,7 +33,7 @@ const player = createPlayer(notify);
 const calibration = calibrationUI?.setupCalibration($('analysis'), { notify, onUpload, onAnalyze, onSaved: updateSettings });
 const samples = Array.from({ length: 8 }, (_, i) => samplePitch(8 - i));
 const selected = { sample: samples[0], real: null };
-let mode = 'sample',
+let mode = desktop ? 'real' : 'sample',
   page,
   filter = 'all',
   real = [],
@@ -289,7 +290,7 @@ $('details').onclick = () => {
   $('detailDialog').showModal();
 };
 
-let statusPending = false;
+let statusPending = false, statusChecked = false;
 async function pollPhone() {
   if (demoOnly || statusPending) return;
   statusPending = true;
@@ -302,6 +303,7 @@ async function pollPhone() {
     phone = {};
   } finally {
     statusPending = false;
+    statusChecked = true;
   }
   $('connectionLabel').textContent = phone.connected
     ? '스마트폰 연결됨'
@@ -312,6 +314,37 @@ async function pollPhone() {
   updateCapture();
   if ($('settings').open) updateSettings();
   if (!wasOnline && online && mode === 'real') refreshHistory(true);
+}
+function desktopStatus() {
+  if (!statusChecked) return ['서버 준비 중', '판정 서버와 스마트폰 수신기를 확인하고 있어요.'];
+  if (!online) return ['서버 연결 대기', '판정 서버에 다시 연결하는 중이에요.'];
+  if (!phone.enabled) return phone.error
+    ? ['수신기 오류', phone.error]
+    : ['영상 업로드 전용', '스마트폰 수신기가 꺼져 있어요. 저장한 영상은 분석할 수 있어요.'];
+  if (phone.busy) return ['영상 수신 중', '스마트폰에서 직전 투구 영상을 가져오고 있어요.'];
+  if (phone.connected) return ['스마트폰 연결됨', '포구 직후 Space 키로 직전 약 4.5초를 가져오세요.'];
+  return ['스마트폰 연결 대기', phone.error || '같은 Wi-Fi에서 스트존 앱에 노트북 IP를 입력하고 연결하세요.'];
+}
+function updateDesktopLink() {
+  $('desktopLink').hidden = mode !== 'real';
+  const [label, hint] = desktopStatus();
+  $('connectionLabel').textContent = label;
+  $('desktopAddress').hidden = !phone.enabled || !phone.host;
+  $('desktopIP').textContent = phone.host || '';
+  if ($('desktopHint').textContent !== hint) $('desktopHint').textContent = hint;
+  $('desktopHint').classList.toggle('warning', !!phone.error);
+  const needsSetup = automatic && phone.connected && !calibration.hasPitcher(phone.connection_id);
+  $('desktopAuto').classList.toggle('enabled', automatic && !needsSetup);
+  $('desktopAutoLabel').textContent = !automatic ? '자동 분석 꺼짐' : needsSetup ? '자동 분석 · 구도 필요' : '자동 분석 켜짐';
+  if (mode !== 'real' || current()) return;
+  $('emptyTitle').textContent = label;
+  $('emptyText').textContent = phone.connected
+    ? needsSetup
+      ? '첫 영상을 가져와 홈플레이트와 투수 영역을 표시하고 구도를 저장하세요.'
+      : '투구 영상이 도착하면 스트라이크존과 공의 궤적을 확인할 수 있어요.'
+    : online
+      ? '스마트폰 대신 노트북에 저장된 투구 영상으로도 분석할 수 있어요.'
+      : '연결되면 스마트폰 영상과 저장한 파일을 분석할 수 있어요.';
 }
 function updateCapture() {
   const sample = mode === 'sample';
@@ -324,7 +357,8 @@ function updateCapture() {
         ? '투구 영상 가져오기'
         : '연결 정보 확인';
   $('capture').querySelector('kbd').hidden = !sample && !phone.connected;
-  if (!sample && !current()) {
+  if (desktop) updateDesktopLink();
+  else if (!sample && !current()) {
     $('emptyTitle').textContent = phone.connected
       ? '스마트폰 연결 완료'
       : online
@@ -526,8 +560,10 @@ $('voice').onchange = (e) => setVoice(e.target.checked);
 $('auto').onchange = (e) => {
   automatic = e.target.checked;
   sessionStorage.setItem('abs.auto', automatic);
+  if (desktop) updateDesktopLink();
 };
 function updateSettings() {
+  if (desktop) updateDesktopLink();
   $('auto').checked = automatic;
   $('clearSaved').disabled = !calibration.hasSaved();
   $('savedInfo').textContent = calibration.hasSaved()
@@ -546,6 +582,7 @@ function updateSettings() {
     : online
       ? '업로드 전용 서버입니다. 폰 수신 기능을 켜려면 연결용 서버를 실행하세요.'
       : '판정 서버가 꺼져 있어요. 노트북에서 판정 서버를 실행하고 폰과 같은 Wi-Fi에 연결하세요.';
+  if (desktop && !phone.enabled) status.textContent = desktopStatus()[1];
   $('phoneInfo').replaceChildren(status);
 }
 function openSettings() {
@@ -569,6 +606,7 @@ $('clearSaved').onclick = () => {
   updateSettings();
 };
 $('connection').onclick = $('settingsBtn').onclick = openSettings;
+if (desktop) $('desktopAuto').onclick = openSettings;
 $('guideBtn').onclick = () => {
   player.pause();
   $('guide').showModal();

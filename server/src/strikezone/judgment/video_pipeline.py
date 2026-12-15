@@ -219,7 +219,8 @@ class VideoPipeline:
                 cv2.imencode('.jpg',canvas)[1].tofile(str(output/'poster.jpg'));poster_done=True
             writer.write(canvas)
         writer.release();progress('결과 영상 인코딩')
-        subprocess.run([self.ffmpeg,'-y','-loglevel','error','-i',str(output/'render-temp.mp4'),'-an','-c:v','libx264','-preset','veryfast','-crf','22','-pix_fmt','yuv420p','-movflags','+faststart',str(output/'analysis.mp4')],check=True)
+        subprocess.run([self.ffmpeg,'-y','-loglevel','error','-i',str(output/'render-temp.mp4'),'-an','-c:v','libx264','-preset','veryfast','-crf','22','-pix_fmt','yuv420p','-movflags','+faststart',str(output/'analysis.mp4')],
+                       check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         cap=cv2.VideoCapture(str(output/'analysis.mp4'));count=0
         while cap.read()[0]:count+=1
         cap.release()
