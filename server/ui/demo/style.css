@@ -47,8 +47,28 @@ body {
   min-height: 100vh;
   letter-spacing: -0.025em;
 }
-[hidden] {
+[hidden],
+html[data-demo-only] [data-local],
+html:not([data-demo-only]) [data-public] {
   display: none !important;
+}
+.sample-caption {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--sub);
+  font-size: 14px;
+  font-weight: 550;
+}
+.sample-caption .icon {
+  width: 16px;
+  color: var(--mint);
+}
+#guide .primary {
+  width: 100%;
+}
+#guideBtn {
+  min-height: 36px;
 }
 button,
 input,
@@ -1201,6 +1221,15 @@ dialog::backdrop,
   }
 }
 @media (max-width: 550px) {
+  .sample-caption,
+  #guideBtn {
+    font-size: 12px;
+  }
+  #guideBtn {
+    gap: 4px;
+    padding-right: 7px;
+    margin-right: 2px;
+  }
   :root {
     --width: 93vw;
     --gap: 13px;

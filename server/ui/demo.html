@@ -4,24 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>STRIKEZONE ABS · 투구 판정</title>
-  <link rel="icon" href="/demo/mark.svg">
-  <link rel="preload" href="/demo/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/demo/style.css">
-  <link rel="stylesheet" href="/demo/calibration.css">
+  <link rel="icon" href="./demo/mark.svg">
+  <link rel="preload" href="./demo/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./demo/style.css">
+  <link rel="stylesheet" href="./demo/calibration.css">
 </head>
 <body>
 <header>
   <div class="bar">
-    <a class="wordmark" href="#live" aria-label="스트라이크존 홈"><img src="/demo/mark.svg" width="45" height="36" alt="">STRIKEZONE <b>ABS</b></a>
+    <a class="wordmark" href="#live" aria-label="스트라이크존 홈"><img src="./demo/mark.svg" width="45" height="36" alt="">STRIKEZONE <b>ABS</b></a>
     <nav aria-label="메인 메뉴">
       <a href="#live" data-tab="live"><i data-icon="live"></i>실시간 판정</a>
-      <a href="#analysis" data-tab="analysis"><i data-icon="video"></i>영상 분석</a>
+      <a href="#analysis" data-tab="analysis" data-local><i data-icon="video"></i>영상 분석</a>
       <a href="#records" data-tab="records"><i data-icon="history"></i>판정 기록</a>
     </nav>
     <div class="tools">
-      <button class="connection" id="connection" title="연결 정보 및 모드 변경"><i data-icon="phone"></i><span id="connectionLabel">스마트폰 대기</span><i class="light"></i></button>
+      <button class="connection" id="connection" title="연결 정보 및 모드 변경" data-local><i data-icon="phone"></i><span id="connectionLabel">스마트폰 대기</span><i class="light"></i></button>
+      <button class="connection" id="guideBtn" aria-haspopup="dialog" data-public><i data-icon="info"></i>시연 안내</button>
       <button id="sound" class="tool" aria-label="음성 출력 켜기" title="음성 출력 켜기"></button>
-      <button id="settingsBtn" class="tool" aria-label="설정" title="설정"><i data-icon="settings"></i></button>
+      <button id="settingsBtn" class="tool" aria-label="설정" title="설정" data-local><i data-icon="settings"></i></button>
     </div>
   </div>
 </header>
@@ -29,7 +30,8 @@
   <section id="live" aria-label="실시간 판정">
     <div class="section-header">
       <h1 class="page-title">실시간 판정</h1>
-      <div class="seg" aria-label="판정 모드">
+      <span class="sample-caption" data-public><i data-icon="demo"></i>가상 투구 데이터</span>
+      <div class="seg" aria-label="판정 모드" data-local>
         <button data-mode="sample"><i data-icon="demo"></i>예시 모드</button>
         <button data-mode="real"><i data-icon="phone"></i>실제 영상</button>
       </div>
@@ -38,7 +40,7 @@
       <div class="feed">
         <div id="player" class="card">
           <div id="sampleScene">
-            <img src="/demo/field.png" alt="야구장 시연용 합성 장면" draggable="false">
+            <img src="./demo/field.png" alt="야구장 시연용 합성 장면" draggable="false" fetchpriority="high">
             <svg id="trajectory" viewBox="0 0 1672 941" aria-hidden="true"></svg>
           </div>
           <video hidden playsinline preload="metadata" id="video"></video>
@@ -86,7 +88,10 @@
   </section>
   <section id="analysis" hidden></section>
   <section id="records" hidden>
-    <div class="section-header"><h1 class="page-title">판정 기록</h1><div class="seg"><button data-mode="sample">예시 모드</button><button data-mode="real">실제 영상</button></div></div>
+    <div class="section-header"><h1 class="page-title">판정 기록</h1>
+      <span class="sample-caption" data-public><i data-icon="demo"></i>가상 투구 데이터</span>
+      <div class="seg" data-local><button data-mode="sample">예시 모드</button><button data-mode="real">실제 영상</button></div>
+    </div>
     <div class="records-grid">
       <div class="card cumulative"><div class="panel-head"><h2><i data-icon="grid"></i>투구 분포</h2></div><div class="chart" id="scatter"></div><p class="muted">각 투구의 존을 기준으로 위치를 맞췄어요.</p></div>
       <div class="record-list">
@@ -100,6 +105,19 @@
   </section>
   <footer><span id="notice"></span><span>STRIKEZONE <b>ABS</b></span></footer>
 </main>
+<dialog id="guide" aria-labelledby="guideTitle">
+  <div class="panel-head"><h2 id="guideTitle"><i data-icon="info"></i>시연 안내</h2><button class="tool" data-close aria-label="안내 닫기"><i data-icon="close"></i></button></div>
+  <div class="dialog-body">
+    <h3>투구와 판정 확인하기</h3>
+    <p>‘다음 투구 시연’을 누르거나 스페이스바를 눌러 보세요. 가상의 공이 이동하고 판정 결과에 공의 위치가 표시돼요. 공을 끝까지 추적하지 못한 예시에서는 ‘판단 불가’가 표시돼요.</p>
+    <h3>다시 보기</h3>
+    <p>최근 투구에서 원하는 공을 골라 재생해 보세요. 재생 속도를 바꾸거나 ‘분석 표시’를 꺼서 궤적을 숨길 수 있어요. ‘판정 기록’에서 전체 투구 위치와 스트라이크율을 확인할 수 있어요.</p>
+    <hr>
+    <h3>실제 영상 분석은 어떻게 하나요?</h3>
+    <p>이 페이지는 합성 이미지와 가상 투구로 동작해요. 스마트폰 연결과 영상 업로드, 공 추적은 판정 서버를 실행한 노트북에서 사용할 수 있어요.</p>
+    <button class="primary" data-close>확인</button>
+  </div>
+</dialog>
 <dialog id="settings">
   <div class="panel-head"><h2><i data-icon="settings"></i>설정</h2><button class="tool" data-close aria-label="설정 닫기"><i data-icon="close"></i></button></div>
   <div class="dialog-body">
@@ -134,6 +152,6 @@
 </div>
 <button id="restoreWait" hidden><i class="light"></i><span></span><i data-icon="expand"></i></button>
 <div id="toast" role="status" hidden></div>
-<script type="module" src="/demo/app.js"></script>
+<script type="module" src="./demo/app.js"></script>
 </body>
 </html>

@@ -1,4 +1,3 @@
-import * as api from './api.js';
 import { icon } from './icons.js';
 import { createPlayer } from './player.js';
 import {
@@ -11,7 +10,11 @@ import {
   sequence,
   zoneOf,
 } from './visualization.js';
-import { setupCalibration } from './calibration.js';
+
+// The exported site has neither a judgment server nor its client modules.
+const demoOnly = document.documentElement.hasAttribute('data-demo-only');
+const api = demoOnly ? null : await import('./api.js');
+const calibrationUI = demoOnly ? null : await import('./calibration.js');
 
 const $ = (id) => document.getElementById(id);
 const all = (selector) => document.querySelectorAll(selector);
@@ -26,7 +29,7 @@ function notify(text) {
   timer = setTimeout(() => ($('toast').hidden = true), 4800);
 }
 const player = createPlayer(notify);
-const calibration = setupCalibration($('analysis'), { notify, onUpload, onAnalyze, onSaved: updateSettings });
+const calibration = calibrationUI?.setupCalibration($('analysis'), { notify, onUpload, onAnalyze, onSaved: updateSettings });
 const samples = Array.from({ length: 8 }, (_, i) => samplePitch(8 - i));
 const selected = { sample: samples[0], real: null };
 let mode = 'sample',
@@ -47,6 +50,7 @@ const historyMessage = () =>
   online ? '완료된 분석이 없어요. 영상을 분석하면 여기에 표시됩니다.' : '판정 서버 연결을 기다리고 있어요.';
 function pageForHash() {
   const name = location.hash.slice(1);
+  if (demoOnly && name === 'analysis') return 'live';
   return ['live', 'analysis', 'records'].includes(name) ? name : 'live';
 }
 function navigate() {
@@ -72,7 +76,7 @@ function go(name) {
 }
 window.addEventListener('hashchange', navigate);
 function changeMode(next) {
-  if (next === mode) return;
+  if (demoOnly || next === mode) return;
   mode = next;
   filter = 'all';
   player.load(current());
@@ -287,7 +291,7 @@ $('details').onclick = () => {
 
 let statusPending = false;
 async function pollPhone() {
-  if (statusPending) return;
+  if (demoOnly || statusPending) return;
   statusPending = true;
   const wasOnline = online;
   try {
@@ -545,6 +549,7 @@ function updateSettings() {
   $('phoneInfo').replaceChildren(status);
 }
 function openSettings() {
+  if (demoOnly) return;
   player.pause();
   updateSettings();
   $('settings').showModal();
@@ -564,14 +569,19 @@ $('clearSaved').onclick = () => {
   updateSettings();
 };
 $('connection').onclick = $('settingsBtn').onclick = openSettings;
+$('guideBtn').onclick = () => {
+  player.pause();
+  $('guide').showModal();
+};
 for (const b of all('[data-close]')) b.onclick = () => b.closest('dialog').close();
 updateVoice();
 player.load(current());
 navigate();
-pollPhone();
-setInterval(() => {
-  if (!document.hidden) pollPhone();
-}, 3500);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) pollPhone();
-});
+if (!demoOnly) {
+  pollPhone();
+  const pollWhenVisible = () => {
+    if (!document.hidden) pollPhone();
+  };
+  setInterval(pollWhenVisible, 3500);
+  document.addEventListener('visibilitychange', pollWhenVisible);
+}

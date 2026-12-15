@@ -1,5 +1,22 @@
 # 스트존 시연 웹
 
+## 공개 시연
+
+[스트존 ABS 투구 시연](https://pyeongjunpark.github.io/strikezone-abs-mobile/)은 로그인이나 서버 실행 없이 사용할 수 있다. **다음 투구 시연**을 누르거나 스페이스바를 누르면 가상의 투구와 판정이 표시된다. **판정 기록**에서 투구 분포와 결과를 확인하고 원하는 공을 선택해 다시 볼 수 있다. 새로고침하면 처음 여덟 개의 예시로 돌아간다.
+
+공개 페이지는 합성 이미지와 가상 좌표로 동작한다. 실제 영상, 모델, 스마트폰 연결, 분석 기록은 노트북에만 남는다. 보고서에 이 주소를 넣을 때는 **가상 투구를 이용한 웹 시연**으로 표기하고 실제 촬영 영상은 따로 구분한다.
+
+### 공개 파일 만들기
+
+저장소 루트에서 아래 명령을 실행한 다음 [미리보기](http://127.0.0.1:18786/strikezone-abs-mobile/)를 연다.
+
+```powershell
+python -B server/scripts/build_demo_pages.py
+python -B -m http.server 18786 --bind 127.0.0.1 --directory outputs/pages
+```
+
+빌드 결과는 `outputs/pages/strikezone-abs-mobile/`에 생성된다. GitHub Pages는 `gh-pages` 브랜치 루트에서 배포한다. 업데이트할 때는 해당 브랜치의 새 작업 폴더에 빌드 결과인 `index.html`, `demo/`, `.nojekyll`만 복사하고 변경 목록을 검토한 뒤 커밋하고 푸시한다. 배포 브랜치는 소스 브랜치와 이력이 분리돼 있다.
+
 ## 시작하기
 
 Windows에서는 저장소의 [start-demo.cmd](../scripts/start-demo.cmd)를 더블 클릭한다. 시연 서버가 이미 실행 중이면 브라우저만 연다. Python 3.10 이상이 필요하다. 다음 명령으로도 실행할 수 있다.
