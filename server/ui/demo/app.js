@@ -610,6 +610,7 @@ async function capture() {
     sourceVideo.pause();
   }
   await task(filePhone ? '직전 투구 가져오는 중' : '스마트폰 영상 수신 중', async () => {
+    if (filePhone && document.fullscreenElement === sourceVideo) await document.exitFullscreen();
     const meta = await api.capturePhone(sourceVideo?.currentTime ?? null);
     await openClip(meta, filePhone ? '원본 영상 · 직전 투구' : '스마트폰 촬영 영상');
     const saved = calibration.savedConfig(meta);
@@ -652,7 +653,7 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (e.repeat) return;
   if (page === 'analysis') $(calibration.isPlateSetup() ? 'cal-plate-confirm' : 'cal-analyze').click();
-  else if (document.fullscreenElement) player.toggle();
+  else if (document.fullscreenElement && document.fullscreenElement !== sourceVideo) player.toggle();
   else if (mode === 'sample' || phone.connected) capture();
 });
 

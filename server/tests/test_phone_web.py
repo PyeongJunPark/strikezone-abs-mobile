@@ -27,12 +27,15 @@ STATUS = '/api/phone/status'
 class PhoneWebTests(unittest.TestCase):
     def start(self, enabled=True):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'clips'
+        phone = web.PhoneReceiver('127.0.0.1', port=0, timeout=3) if enabled else None
+        self.serve(phone)
+
+    def serve(self, phone):
         args = SimpleNamespace(output=self.root, port=0, pose_model=None, ball_model=None,
                                ffmpeg=None, device='cpu')
-        phone = web.PhoneReceiver('127.0.0.1', port=0, timeout=3) if enabled else None
         server = self.enterContext(web.create_server(args, phone))
         self.port = server.server_port
-        if phone:
+        if isinstance(phone, web.PhoneReceiver):
             phone.start()
         thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
@@ -89,6 +92,29 @@ class PhoneWebTests(unittest.TestCase):
                 self.assertEqual(stream.readline(), b'DUMP 4.5\n')
             client.sendall(struct.pack('!I', len(data)) + data)
             return response.result(timeout=5)
+
+    def test_video_phone_writes_plate_and_capture_in_new_directories(self):
+        try:
+            from imageio_ffmpeg import get_ffmpeg_exe
+        except ImportError:
+            self.skipTest('Requires desktop FFmpeg')
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'clips'
+        path = self.root.parent / '전체 영상.mp4'
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), 30, (160, 90))
+        self.assertTrue(writer.isOpened())
+        try:
+            for _ in range(180):
+                writer.write(np.zeros((90, 160, 3), np.uint8))
+        finally:
+            writer.release()
+        self.serve(web.VideoPhone(path, get_ffmpeg_exe()))
+        plate = self.request(CAPTURE, dict(time=0, plate_only=True))
+        pitch = self.request(CAPTURE, dict(time=5.1, plate_only=False))
+        self.assertNotEqual(plate['id'], pitch['id'])
+        for clip, frames in ((plate, 1), (pitch, 135)):
+            self.assertEqual((clip['source'], clip['frames']), ('phone', frames))
+            jpeg = self.request(f"/api/frame?id={clip['id']}&frame={frames-1}")
+            self.assertEqual(cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1).shape, (90, 160, 3))
 
     def test_phone_clip_reaches_frame_selection_and_analysis(self):
         self.start()

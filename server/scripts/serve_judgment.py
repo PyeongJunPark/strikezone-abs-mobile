@@ -82,12 +82,18 @@ class VideoPhone:
                 '-frames:v', str(end-first), '-c:v', 'libx264', '-preset', 'ultrafast',
                 '-qp', '0', '-threads', '4', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(output),
             ]
-            subprocess.run(command, check=True, timeout=25,
+            # Like the Android receiver, create the per-capture directory before writing.
+            output.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(command, check=True, timeout=25, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             return dict(connection_id=self.connection_id, payload_length=output.stat().st_size)
         except subprocess.TimeoutExpired as exc:
             raise TimeoutError('영상 추출 시간 초과') from exc
         except subprocess.CalledProcessError as exc:
+            if sys.stderr is not None:
+                detail = (exc.stderr or b'').decode('utf-8', errors='replace').strip()
+                print(f'VideoPhone FFmpeg ({exc.returncode}): {detail[-1500:]}', file=sys.stderr)
             raise ValueError('선택한 시점의 영상을 가져오지 못했어요.') from exc
         finally:
             self.busy.release()
