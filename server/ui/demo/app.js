@@ -1,0 +1,577 @@
+import * as api from './api.js';
+import { icon } from './icons.js';
+import { createPlayer } from './player.js';
+import {
+  call,
+  tone,
+  evidence,
+  locationName,
+  zonePlot,
+  samplePitch,
+  sequence,
+  zoneOf,
+} from './visualization.js';
+import { setupCalibration } from './calibration.js';
+
+const $ = (id) => document.getElementById(id);
+const all = (selector) => document.querySelectorAll(selector);
+for (const el of all('[data-icon]')) el.outerHTML = icon(el.dataset.icon);
+let timer,
+  background = false,
+  reviewing = false;
+function notify(text) {
+  clearTimeout(timer);
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  timer = setTimeout(() => ($('toast').hidden = true), 4800);
+}
+const player = createPlayer(notify);
+const calibration = setupCalibration($('analysis'), { notify, onUpload, onAnalyze, onSaved: updateSettings });
+const samples = Array.from({ length: 8 }, (_, i) => samplePitch(8 - i));
+const selected = { sample: samples[0], real: null };
+let mode = 'sample',
+  page,
+  filter = 'all',
+  real = [],
+  running = false,
+  phone = {},
+  online = false,
+  refreshId = 0;
+let automatic = sessionStorage.getItem('abs.auto') === 'true';
+let voice = localStorage.getItem('abs.voice') === 'true';
+
+const current = () => selected[mode];
+const list = () => (mode === 'sample' ? samples : real);
+const pitchNumber = (r) => '#' + sequence(r.number);
+const historyMessage = () =>
+  online ? '완료된 분석이 없어요. 영상을 분석하면 여기에 표시됩니다.' : '판정 서버 연결을 기다리고 있어요.';
+function pageForHash() {
+  const name = location.hash.slice(1);
+  return ['live', 'analysis', 'records'].includes(name) ? name : 'live';
+}
+function navigate() {
+  page = pageForHash();
+  if (page !== 'live') player.pause();
+  for (const a of all('[data-tab]')) {
+    const active = a.dataset.tab === page;
+    a.classList.toggle('active', active);
+    if (active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+    $(a.dataset.tab).hidden = !active;
+  }
+  if (page === 'records' && mode === 'real') refreshHistory();
+  updateView();
+  window.scrollTo(0, 0);
+}
+function go(name) {
+  if (pageForHash() === name) navigate();
+  else {
+    history.pushState(null, '', '#' + name);
+    navigate();
+  }
+}
+window.addEventListener('hashchange', navigate);
+function changeMode(next) {
+  if (next === mode) return;
+  mode = next;
+  filter = 'all';
+  player.load(current());
+  updateView();
+  if (mode === 'real') refreshHistory(true);
+}
+for (const b of all('[data-mode]'))
+  b.onclick = (e) => {
+    changeMode(b.dataset.mode);
+    // A pointer selection shouldn't consume the next Space shortcut.
+    if (e.detail) b.blur();
+  };
+
+function updateView() {
+  for (const b of all('[data-mode]')) b.setAttribute('aria-pressed', b.dataset.mode === mode);
+  $('notice').textContent =
+    page !== 'analysis' && mode === 'sample'
+      ? '예시 모드 · 합성 이미지와 가상 투구 데이터를 이용한 시연입니다.'
+      : '단일 카메라의 화면 좌표를 이용한 참고 판정입니다. 실제 홈플레이트 통과 여부는 확정할 수 없습니다.';
+  if (page === 'records') renderHistory();
+  if (page === 'live') {
+    renderDecision(current());
+    renderRecent();
+    updateCapture();
+  }
+}
+function renderDecision(r) {
+  $('decision').className = 'card ' + tone(r);
+  $('pitchNo').textContent = r ? 'PITCH ' + sequence(r.number) : 'STANDBY';
+  $('verdict').textContent = r ? call(r) : '투구 대기';
+  $('verdict').parentElement.classList.toggle('korean', tone(r) === 'unknown');
+  $('location').textContent = r ? locationName(r) : '—';
+  $('evidence').textContent = r ? evidence(r) : '—';
+  $('zone').innerHTML = zonePlot(r ? [r] : []);
+  $('details').disabled = !r;
+  $('detailLabel').textContent = r?.sample ? '예시 판정 정보' : '참고 판정 정보';
+}
+function renderRecent() {
+  $('latest').replaceChildren();
+  for (const r of list().slice(0, 8)) {
+    const button = document.createElement('button');
+    button.className = 'pitch ' + tone(r);
+    button.setAttribute('aria-pressed', current()?.id === r.id);
+    button.innerHTML =
+      zonePlot([r], true) + '<span><small>' + pitchNumber(r) + '</small><b>' + call(r) + '</b></span>';
+    button.title = pitchNumber(r) + ' · ' + locationName(r);
+    button.onclick = () => choose(r);
+    $('latest').append(button);
+  }
+  if (!list().length) emptyLine($('latest'), historyMessage());
+}
+function emptyLine(el, message) {
+  const line = document.createElement('p');
+  line.className = 'empty-line';
+  line.textContent = message;
+  el.append(line);
+}
+function renderHistory() {
+  const records = list();
+  const count = (name) => records.filter((r) => tone(r) === name).length;
+  const n = count('strike'),
+    m = count('ball'),
+    u = count('unknown');
+  const stats = [
+    ['전체 투구', records.length],
+    ['스트라이크', n, 'strike'],
+    ['볼', m, 'ball'],
+    ['판단 불가', u, 'unknown'],
+    ['스트라이크율', n + m ? Math.round((100 * n) / (n + m)) + '%' : '—'],
+  ];
+  $('stats').innerHTML = stats
+    .map(
+      ([key, value, cls]) =>
+        '<div class="' + (cls || '') + '"><small>' + key + '</small><b>' + value + '</b></div>'
+    )
+    .join('');
+  $('stats').title = '스트라이크율은 판단 불가를 제외한 투구 중 스트라이크 비율입니다.';
+  $('scatter').innerHTML = zonePlot(records);
+  $('logTitle').textContent = mode === 'sample' ? '예시 투구' : '최근 분석 · 최대 30건';
+  $('refresh').hidden = mode !== 'real';
+  $('rows').replaceChildren();
+  $('filters').replaceChildren();
+  for (const [key, label] of Object.entries({
+    all: '전체',
+    strike: '스트라이크',
+    ball: '볼',
+    unknown: '판단 불가',
+  })) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.setAttribute('aria-pressed', key === filter);
+    b.onclick = () => {
+      filter = key;
+      renderHistory();
+    };
+    $('filters').append(b);
+  }
+  const filtered = records.filter((r) => filter === 'all' || tone(r) === filter);
+  for (const r of filtered) {
+    const row = document.createElement('button');
+    row.className = 'row-item ' + tone(r);
+    row.innerHTML =
+      '<span class="number">' +
+      pitchNumber(r) +
+      '</span>' +
+      zonePlot([r], true) +
+      '<span class="call-name ' +
+      tone(r) +
+      '">' +
+      call(r) +
+      '</span><span>' +
+      locationName(r) +
+      '</span><span class="muted source">' +
+      evidence(r) +
+      '</span>' +
+      icon('chevronRight');
+    row.onclick = () => choose(r);
+    $('rows').append(row);
+  }
+  if (!filtered.length) emptyLine($('rows'), records.length ? '조건에 맞는 판정이 없어요.' : historyMessage());
+}
+function showResult(r, announce = false) {
+  selected[mode] = r;
+  player.load(r);
+  go('live');
+  if (announce) {
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (r.sample) player.toggle();
+      $('verdict').animate(
+        [
+          { opacity: 0, transform: 'scale(1.3)' },
+          { opacity: 1, transform: 'scale(1)' },
+        ],
+        { duration: 340, easing: 'ease-out' }
+      );
+    }
+    if (voice) speak(r);
+  }
+}
+async function choose(r) {
+  if (r.sample) return showResult(r);
+  if (!background)
+    return task('결과를 여는 중', async () => showResult({ ...(await api.getResult(r.id)), number: r.number }));
+  if (reviewing) return;
+  reviewing = true;
+  try {
+    const item = await api.getResult(r.id);
+    if (background && mode === 'real') showResult({ ...item, number: r.number });
+  } catch (e) {
+    notify(e.message);
+  } finally {
+    reviewing = false;
+  }
+}
+function describe(r) {
+  if (r.sample) return r.reason + '. 시연용 사진에 가상의 공 궤적을 그렸어요.';
+  const reasons = {
+    missing_stable_stance: '준비 자세를 확인하지 못했어요. 준비 프레임이나 대체 높이를 직접 지정해 주세요.',
+    no_ball_observations: '판정에 사용할 공 궤적을 찾지 못했어요. 투구 시작 프레임과 투수 영역을 확인하세요.',
+    tracking_discontinuity_prediction_unavailable: '공 추적이 끊겨 도착 위치를 추정할 수 없어요.',
+    closest_observation_to_receiver: '포수 주변에 가장 가까운 관측 위치를 사용했어요.',
+    trajectory_prediction_after_early_loss: '공을 놓친 뒤 궤적과 공의 크기로 도착 위치를 예측했어요.',
+    offscreen_prediction: '공의 예상 위치가 화면 밖에 있어 볼로 추정했어요.',
+    disappearance_near_receiver: '포수 부근에서 공이 사라지기 직전의 위치를 사용했어요.',
+    slowdown_near_receiver: '포수 부근에서 공이 느려지기 직전의 위치를 사용했어요.',
+  };
+  return reasons[r.reason] || '공의 이동 경로와 비행이 끝난 것으로 추정되는 지점을 기준으로 비교했어요.';
+}
+$('details').onclick = () => {
+  const r = current();
+  if (!r) return;
+  const body = $('detailBody');
+  body.replaceChildren();
+  const pairs = [
+    ['판정', call(r) + (r.sample ? ' · 예시' : ' · 참고')],
+    ['위치', locationName(r)],
+    ['근거', evidence(r)],
+  ];
+  if (!r.sample) {
+    const heights = {
+      manual: '수동 높이',
+      manual_fallback: '대체 높이',
+      batter_pose: '타자 관절',
+      pose_median: '관절 중앙값',
+    };
+    pairs.push(['존 높이', zoneOf(r) ? heights[r.zone_session?.height_source] || '미확인' : '미확인']);
+    if (r.confidence)
+      pairs.push(['판정 신뢰도', { low: '낮음', medium: '보통', high: '높음' }[r.confidence] || r.confidence]);
+    if (r.boundary_hit) pairs.push(['경계 처리', '허용 범위 내 스트라이크']);
+  }
+  if (r.position)
+    pairs.push(
+      ['사용 프레임', Number(r.position.frame_index).toFixed(1)],
+      ['공 중심 (px)', r.position.center_xy.map((v) => v.toFixed(1)).join(', ')]
+    );
+  if (r.metadata) pairs.push(['원본 해상도', r.metadata.width + ' × ' + r.metadata.height]);
+  const dl = document.createElement('dl');
+  for (const [name, value] of pairs) {
+    const dt = document.createElement('dt'),
+      dd = document.createElement('dd');
+    dt.textContent = name;
+    dd.textContent = value;
+    dl.append(dt, dd);
+  }
+  const p = document.createElement('p');
+  p.textContent = describe(r);
+  body.append(dl, p);
+  $('json').hidden = !!r.sample;
+  if (!r.sample) $('json').href = '/media/' + r.id + '/result.json';
+  $('detailDialog').showModal();
+};
+
+let statusPending = false;
+async function pollPhone() {
+  if (statusPending) return;
+  statusPending = true;
+  const wasOnline = online;
+  try {
+    phone = await api.phoneStatus();
+    online = true;
+  } catch {
+    online = false;
+    phone = {};
+  } finally {
+    statusPending = false;
+  }
+  $('connectionLabel').textContent = phone.connected
+    ? '스마트폰 연결됨'
+    : phone.enabled
+      ? '스마트폰 대기'
+      : '스마트폰 미연결';
+  $('connection').classList.toggle('ready', !!phone.connected);
+  updateCapture();
+  if ($('settings').open) updateSettings();
+  if (!wasOnline && online && mode === 'real') refreshHistory(true);
+}
+function updateCapture() {
+  const sample = mode === 'sample';
+  $('capture').disabled = running || (!sample && !!phone.busy);
+  $('captureText').textContent = sample
+    ? '다음 투구 시연'
+    : phone.busy
+      ? '수신 중'
+      : phone.connected
+        ? '투구 영상 가져오기'
+        : '연결 정보 확인';
+  $('capture').querySelector('kbd').hidden = !sample && !phone.connected;
+  if (!sample && !current()) {
+    $('emptyTitle').textContent = phone.connected
+      ? '스마트폰 연결 완료'
+      : online
+        ? '투구 영상을 기다리고 있어요'
+        : '판정 서버 연결 대기';
+    $('emptyText').textContent = phone.connected
+      ? '포구 후 Space 키를 눌러 직전 약 4.5초의 영상을 가져오세요.'
+      : online
+        ? '스마트폰을 연결하거나 저장한 영상을 직접 올려 주세요.'
+        : '노트북에서 판정 서버를 시작하면 실제 영상을 분석할 수 있어요.';
+  }
+}
+async function refreshHistory(selectLatest = false, report = false) {
+  const id = ++refreshId;
+  try {
+    const data = await api.history();
+    if (id !== refreshId) return;
+    real = data.map((r, i) => ({ ...r, number: data.length - i }));
+    online = true;
+    const match = real.find((r) => r.id === selected.real?.id);
+    if (match) selected.real.number = match.number;
+    if (selectLatest && real.length && !selected.real) {
+      const r = await api.getResult(real[0].id);
+      if (id !== refreshId) return;
+      selected.real = { ...r, number: real[0].number };
+      if (mode === 'real') player.load(selected.real);
+    }
+    if (mode === 'real') updateView();
+    if (report) notify('판정 기록을 새로고침했어요.');
+  } catch (e) {
+    if (report) notify(e.message);
+  }
+}
+$('refresh').onclick = () => refreshHistory(false, true);
+function progress(message) {
+  $('progress').textContent = message;
+  const ratio = message.match(/(\d+)\s*\/\s*(\d+)$/);
+  $('stageMeter').hidden = !ratio || +ratio[2] === 0;
+  if (!$('stageMeter').hidden) $('meter').value = +ratio[1] / +ratio[2];
+}
+function busyScreen(visible) {
+  $('busy').hidden = !visible;
+  document.querySelector('main').inert = visible;
+  document.querySelector('header').inert = visible;
+  $('restoreWait').hidden = !background;
+  updateCapture();
+}
+$('viewRecords').onclick = () => {
+  background = true;
+  busyScreen(false);
+  go('records');
+};
+$('restoreWait').onclick = () => {
+  player.pause();
+  background = false;
+  busyScreen(true);
+};
+async function task(message, work) {
+  if (running) return notify('진행 중인 분석이 끝난 뒤 다시 시도해 주세요.');
+  running = true;
+  $('waitInfo').hidden = true;
+  player.pause();
+  busyScreen(true);
+  $('busyHelp').textContent = '이 창을 열어 두세요.';
+  progress(message);
+  try {
+    await work();
+  } catch (e) {
+    notify(e.message);
+  } finally {
+    running = false;
+    background = false;
+    busyScreen(false);
+  }
+}
+async function openClip(meta, title) {
+  mode = 'real';
+  filter = 'all';
+  player.load(current());
+  go('analysis');
+  await calibration.open(meta, title);
+}
+function onUpload(file) {
+  return task('영상 업로드 중', async () => openClip(await api.upload(file, progress), file.name));
+}
+async function analyze(config) {
+  $('busyHelp').textContent = '결과 영상이 생성되면 자동으로 열립니다.';
+  progress('분석 대기 중');
+  $('waitInfo').hidden = false;
+  const began = performance.now();
+  function tick() {
+    const seconds = Math.round((performance.now() - began) / 1000);
+    const stamp = Math.floor(seconds / 60) + ':' + sequence(seconds % 60);
+    $('timer').textContent = '경과 시간  ' + stamp;
+    $('restoreWait').querySelector('span').textContent = $('progress').textContent + ' · ' + stamp;
+  }
+  tick();
+  const clock = setInterval(tick, 1000);
+  let result;
+  try {
+    result = await api.submit(config, progress);
+  } finally {
+    clearInterval(clock);
+  }
+  background = false;
+  document.querySelector('dialog[open]')?.close();
+  mode = 'real';
+  filter = 'all';
+  await refreshHistory();
+  const n = real.find((r) => r.id === result.id)?.number ?? real.length + 1;
+  if (!real.some((r) => r.id === result.id)) real.unshift({ ...result, number: n });
+  showResult({ ...result, number: n }, true);
+}
+function onAnalyze(config) {
+  return task('투구 분석 중', () => analyze(config));
+}
+async function capture() {
+  if (running) return;
+  if (mode === 'sample') {
+    const next = samplePitch(samples[0].number + 1);
+    samples.unshift(next);
+    showResult(next, true);
+    return;
+  }
+  if (!phone.connected) return openSettings();
+  if (phone.busy) return;
+  await task('스마트폰 영상 수신 중', async () => {
+    const meta = await api.capturePhone();
+    await openClip(meta, '스마트폰 촬영 영상');
+    const saved = calibration.savedConfig(meta);
+    if (!automatic || !saved?.pitcher_roi) return;
+    progress('투구 시작 후보 확인 중');
+    const start = await api.suggestStart(meta, saved);
+    if (!Number.isInteger(start?.trigger_frame)) {
+      notify(start?.reason || '시작점을 직접 지정하세요.');
+      return;
+    }
+    await analyze({
+      ...saved,
+      id: meta.id,
+      trigger_frame: start.trigger_frame,
+      trigger_source: 'pitcher_motion',
+      reference_frame: null,
+    });
+  });
+}
+$('capture').onclick = capture;
+document.addEventListener('keydown', (e) => {
+  if (
+    e.code !== 'Space' ||
+    e.metaKey ||
+    e.altKey ||
+    e.ctrlKey ||
+    page !== 'live' ||
+    running ||
+    document.querySelector('dialog[open]')
+  )
+    return;
+  if (e.target.closest('input,textarea,select,[contenteditable]')) return;
+  if (e.target.closest('button,a') && e.target.matches(':focus-visible') && e.target !== $('capture')) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (document.fullscreenElement) player.toggle();
+  else if (mode === 'sample' || phone.connected) capture();
+});
+
+function updateVoice() {
+  $('voice').checked = voice;
+  $('sound').setAttribute('aria-pressed', voice);
+  $('sound').title = voice ? '음성 출력 끄기' : '음성 출력 켜기';
+  $('sound').setAttribute('aria-label', $('sound').title);
+  $('sound').innerHTML = icon(voice ? 'speaker' : 'muted');
+}
+function setVoice(value) {
+  voice = !!value && 'speechSynthesis' in window;
+  localStorage.setItem('abs.voice', voice);
+  updateVoice();
+  if (!voice) window.speechSynthesis?.cancel();
+  if (value && !voice) notify('이 브라우저는 음성을 지원하지 않아요.');
+}
+function speak(r) {
+  if (!window.speechSynthesis) return;
+  const utterance = new SpeechSynthesisUtterance(
+    { strike: '스트라이크', ball: '볼', unknown: '판단 불가' }[tone(r)]
+  );
+  utterance.lang = 'ko-KR';
+  utterance.onerror = (e) => {
+    if (!['canceled', 'interrupted'].includes(e.error))
+      notify('음성 출력에 실패했어요. 한국어 음성을 확인하세요.');
+  };
+  speechSynthesis.cancel();
+  speechSynthesis.speak(utterance);
+}
+$('sound').onclick = () => {
+  setVoice(!voice);
+  if ('speechSynthesis' in window) notify(voice ? '음성 안내를 켰어요.' : '음성 안내를 껐어요.');
+};
+$('voice').onchange = (e) => setVoice(e.target.checked);
+$('auto').onchange = (e) => {
+  automatic = e.target.checked;
+  sessionStorage.setItem('abs.auto', automatic);
+};
+function updateSettings() {
+  $('auto').checked = automatic;
+  $('clearSaved').disabled = !calibration.hasSaved();
+  $('savedInfo').textContent = calibration.hasSaved()
+    ? '이 탭에 구도가 저장돼 있어요. 카메라를 움직였다면 구도를 다시 지정하세요.'
+    : '폰에서 첫 투구를 받은 뒤 영상 분석에서 구도를 저장하세요.';
+  $('modeBtn').textContent = mode === 'sample' ? '실제 영상으로 전환' : '예시 모드로 전환';
+  const status = document.createElement('p');
+  status.textContent = phone.enabled
+    ? (phone.connected ? '연결됨' : '연결 대기') +
+      ' · 앱에 입력할 노트북 IP ' +
+      phone.host +
+      ' (TCP ' +
+      phone.port +
+      ')' +
+      (phone.error ? ' · ' + phone.error : '')
+    : online
+      ? '업로드 전용 서버입니다. 폰 수신 기능을 켜려면 연결용 서버를 실행하세요.'
+      : '판정 서버가 꺼져 있어요. 노트북에서 판정 서버를 실행하고 폰과 같은 Wi-Fi에 연결하세요.';
+  $('phoneInfo').replaceChildren(status);
+}
+function openSettings() {
+  player.pause();
+  updateSettings();
+  $('settings').showModal();
+  pollPhone();
+}
+$('modeBtn').onclick = () => {
+  $('settings').close();
+  changeMode(mode === 'sample' ? 'real' : 'sample');
+  go('live');
+};
+$('edit').onclick = () => {
+  $('settings').close();
+  go('analysis');
+};
+$('clearSaved').onclick = () => {
+  calibration.clearSaved();
+  updateSettings();
+};
+$('connection').onclick = $('settingsBtn').onclick = openSettings;
+for (const b of all('[data-close]')) b.onclick = () => b.closest('dialog').close();
+updateVoice();
+player.load(current());
+navigate();
+pollPhone();
+setInterval(() => {
+  if (!document.hidden) pollPhone();
+}, 3500);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) pollPhone();
+});
