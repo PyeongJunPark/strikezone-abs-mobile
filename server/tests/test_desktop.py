@@ -7,10 +7,12 @@ import socket
 import sys
 import tempfile
 from threading import Thread
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import desktop
 
 
@@ -26,6 +28,25 @@ class FakeStatus(BaseHTTPRequestHandler):
 
 
 class DesktopTests(unittest.TestCase):
+    def fake_resources(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        args = SimpleNamespace(port=0, output=folder / 'judgments', ffmpeg='ffmpeg',
+                               pose_model='pose.xml', ball_model='ball.xml')
+        self.enterContext(patch('desktop.resources', return_value=args))
+        engine = self.enterContext(patch('strikezone.judgment.openvino_backend.DesktopInference'))
+        engine.return_value.status.return_value = {'runtime': 'OpenVINO', 'device': 'CPU'}
+        return args, engine
+
+    def get(self, server, path):
+        conn = HTTPConnection(*server.server_address, timeout=3)
+        try:
+            conn.request('GET', path)
+            with conn.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                return response.read()
+        finally:
+            conn.close()
+
     def test_wifi_selection(self):
         ips = ['10.0.0.7', '10.0.0.8']
         self.assertEqual(desktop.select_host(ips[:1]), (ips[0], None))
@@ -52,33 +73,41 @@ class DesktopTests(unittest.TestCase):
                 t.join()
 
     @patch('desktop.compatible_server', return_value=True)
-    def test_reuse_avoids_creating_second_phone(self, _):
-        with patch('desktop.local_server', side_effect=AssertionError('must not bind a phone')):
-            with desktop.running_server(None) as (server, receiver):
-                self.assertIsNone(receiver)
-                self.assertEqual(server.upstream_port, 8785)
-                conn = HTTPConnection(*server.server_address, timeout=3)
-                try:
-                    conn.request('GET', '/?desktop=1')
-                    with conn.getresponse() as response:
-                        self.assertIn(b'desktopLink', response.read())
-                finally:
-                    conn.close()
+    def test_reuse_only_shares_phone_and_keeps_local_inference(self, _):
+        args, engine = self.fake_resources()
+        with patch('legacy_phone.LegacyPhone') as legacy, patch('serve_judgment.PhoneReceiver') as new:
+            legacy.return_value.status.return_value = {'legacy': True, 'connected': True}
+            with desktop.running_server(args.output, cpu_only=True) as (server, receiver):
+                self.assertIs(receiver, legacy.return_value)
+                receiver.start.assert_called_once_with()
+                new.assert_not_called()
+                engine.assert_called_once_with(args.pose_model, args.ball_model, cpu_only=True)
+                engine.return_value.validate_models.assert_called_once_with()
+                self.assertIn(b'desktopLink', self.get(server, '/?desktop=1'))
+                self.assertEqual(json.loads(self.get(server, '/api/phone/status')), receiver.status.return_value)
+                self.assertEqual(json.loads(self.get(server, '/api/inference/status')),
+                                 engine.return_value.status.return_value)
+            receiver.close.assert_called_once_with()
 
     @patch('desktop.compatible_server', side_effect=AssertionError('no access to live server'))
     def test_isolation_and_close(self, _):
-        with tempfile.TemporaryDirectory() as folder:
-            # No weights, FFmpeg, or real network needed for this lifecycle test.
-            from argparse import Namespace
-            args = Namespace(port=0, output=Path(folder))
-            with patch('desktop.resources', return_value=args), desktop.running_server(
-                    Path(folder), check=True) as (server, phone):
-                self.assertEqual(phone.host, desktop.LOCAL)
-                self.assertNotEqual(phone.port, 9999)
-                self.assertFalse(server.is_busy())
-            for port in [phone.port, server.server_port]:
-                with socket.socket() as sock:
-                    sock.bind((desktop.LOCAL, port))
+        args, engine = self.fake_resources()
+        with desktop.running_server(args.output, check=True) as (server, phone):
+            engine.assert_called_once_with(args.pose_model, args.ball_model, cpu_only=False)
+            self.assertEqual(phone.host, desktop.LOCAL)
+            self.assertNotEqual(phone.port, 9999)
+            self.assertFalse(server.is_busy())
+        for port in [phone.port, server.server_port]:
+            with socket.socket() as sock:
+                sock.bind((desktop.LOCAL, port))
+
+    def test_invalid_models_prevent_receiver_startup(self):
+        args, engine = self.fake_resources()
+        engine.return_value.validate_models.side_effect = ValueError('bad model')
+        with patch('serve_judgment.PhoneReceiver') as phone:
+            with self.assertRaisesRegex(ValueError, 'bad model'):
+                desktop.local_server(args.output, check=True)
+            phone.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -27,9 +27,11 @@ def resources(output):
         from imageio_ffmpeg import get_ffmpeg_exe
         ffmpeg = Path(get_ffmpeg_exe())
     args = argparse.Namespace(
-        output=output, port=0, device='cpu', ffmpeg=ffmpeg,
-        pose_model=ROOT / 'models' / 'pose.pt', ball_model=ROOT / 'models' / 'ball.pt')
-    for file in (UI / 'demo.html', ffmpeg, args.pose_model, args.ball_model):
+        output=output, port=0, ffmpeg=ffmpeg,
+        pose_model=ROOT / 'models' / 'pose_openvino_model' / 'pose.xml',
+        ball_model=ROOT / 'models' / 'ball_openvino_model' / 'ball.xml')
+    for file in (UI / 'demo.html', ffmpeg, args.pose_model, args.ball_model,
+                 args.pose_model.with_suffix('.bin'), args.ball_model.with_suffix('.bin')):
         if not file.is_file():
             raise FileNotFoundError(f'필요한 파일을 찾지 못했습니다. {file}')
     return args
@@ -88,25 +90,35 @@ def select_host(addresses, requested=None):
     return addresses[0], None
 
 
-def local_server(output, requested_host=None, check=False):
+def local_server(output, requested_host=None, check=False, *, legacy=False, cpu_only=False):
     """In standalone mode the UI and the API share one private HTTP port."""
     from serve_judgment import create_server, PhoneReceiver
+    from strikezone.judgment.openvino_backend import DesktopInference
     args = resources(output)
-    host, error = (LOCAL, None) if check else select_host(wifi_addresses(), requested_host)
-    phone = None
-    if host:
-        phone = PhoneReceiver(host, 0 if check else 9999)
+    args.inference = DesktopInference(args.pose_model, args.ball_model, cpu_only=cpu_only)
+    args.inference.validate_models()
+    phone, error = None, None
+    if legacy:
+        from legacy_phone import LegacyPhone
+        phone = LegacyPhone()
+    else:
+        host, error = (LOCAL, None) if check else select_host(wifi_addresses(), requested_host)
+        if host:
+            phone = PhoneReceiver(host, 0 if check else 9999)
+    if phone:
         try:
             phone.start()
         except OSError as exc:
             phone.close()
-            if check:
+            if check or legacy:
                 raise
             phone = None
             error = f'{host}:9999에서 연결을 열 수 없어요. 다른 수신기가 실행 중인지 확인하세요.'
             print(exc, file=sys.stderr)
     try:
-        return create_server(args, phone, demo_ui=UI, phone_error=error), phone
+        return create_server(args, phone, demo_ui=UI, phone_error=error,
+                             plate_memory=output.parent / 'plate.json',
+                             inference_status=args.inference.status), phone
     except BaseException:
         if phone:
             phone.close()
@@ -114,15 +126,11 @@ def local_server(output, requested_host=None, check=False):
 
 
 @contextmanager
-def running_server(output, requested_host=None, check=False):
-    if not check and not requested_host and compatible_server():
-        # Keep an already connected Android socket and any in-progress work alive.
-        from serve_demo import create_server
-        server, phone = create_server(0, upstream_port=8785, ui=UI), None
-        print('Using existing local judgment server on 8785')
-    else:
-        server, phone = local_server(output, requested_host, check)
-        print('Using bundled judgment server')
+def running_server(output, requested_host=None, check=False, *, cpu_only=False):
+    # Reuse an existing Android socket, but never send inference to its CPU-only server.
+    legacy = not check and not requested_host and compatible_server()
+    server, phone = local_server(output, requested_host, check, legacy=legacy, cpu_only=cpu_only)
+    print('Desktop inference, phone source:', 'legacy' if legacy else 'local')
     with server:
         thread = threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True)
         thread.start()
@@ -154,12 +162,9 @@ def single_instance():
 
 
 def run_app(folder, options):
-    (folder / 'yolo').mkdir(exist_ok=True)
-    os.environ.update(YOLO_CONFIG_DIR=str(folder / 'yolo'), YOLO_OFFLINE='true',
-                      YOLO_AUTOINSTALL='false', MPLCONFIGDIR=str(folder / 'matplotlib'))
     import webview
     check = bool(options.self_test)
-    with running_server(folder / 'judgments', options.phone_host, check) as (server, phone):
+    with running_server(folder / 'judgments', options.phone_host, check, cpu_only=options.cpu) as (server, phone):
         url = f'http://{LOCAL}:{server.server_port}/?desktop=1'
         webview.settings['ALLOW_DOWNLOADS'] = True
         window = webview.create_window(TITLE, url, width=1366, height=860, min_size=(850, 600),
@@ -178,7 +183,8 @@ def run_app(folder, options):
                 if not window.events.loaded.wait(40):
                     raise RuntimeError('WebView2 startup timeout')
                 ready = window.evaluate_js(
-                    "document.querySelector('#live [data-mode=real]').getAttribute('aria-pressed') === 'true'")
+                    "document.querySelector('#live [data-mode=real]').getAttribute('aria-pressed') === 'true' && "
+                    "!!document.getElementById('cal-zoom') && document.getElementById('cal-start').closest('.cal-section').hidden")
                 if not ready:
                     raise RuntimeError('Desktop UI did not initialize')
                 report['webview'] = True
@@ -201,6 +207,7 @@ def run_app(folder, options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--phone-host', help='Local Wi-Fi IPv4 address on a multi-adapter laptop')
+    parser.add_argument('--cpu', action='store_true', help='Use the OpenVINO CPU device even if a GPU is available')
     parser.add_argument('--self-test', type=Path, metavar='REPORT', help='Run an isolated offline Windows test')
     options = parser.parse_args()
     home = Path(os.environ['LOCALAPPDATA']) / 'StrikeZoneABS'

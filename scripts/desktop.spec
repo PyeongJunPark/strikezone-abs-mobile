@@ -1,10 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""One-file Windows CPU build. Never include uploads, settings, or job output."""
-import os
+"""One-file Windows OpenVINO build. Only include inference models and runtime assets."""
+from importlib.util import find_spec
 from pathlib import Path
 
 from imageio_ffmpeg import get_ffmpeg_exe
-from PyInstaller.utils.hooks import collect_dynamic_libs, copy_metadata
+from PyInstaller.utils.hooks import copy_metadata
 
 
 root = Path(SPECPATH).parent
@@ -13,32 +13,34 @@ scripts = root / 'server' / 'scripts'
 ffmpeg = Path(get_ffmpeg_exe())
 if not ffmpeg.is_file():
     raise FileNotFoundError(ffmpeg)
-config = root / 'outputs' / 'build-config'
-config.mkdir(exist_ok=True, parents=True)
-os.environ.update(YOLO_CONFIG_DIR=str(config), YOLO_AUTOINSTALL='false', YOLO_OFFLINE='true')
-
+libs = Path(find_spec('openvino').origin).parent / 'libs'
+plugins = ['openvino.dll', 'openvino_ir_frontend.dll', 'openvino_intel_cpu_plugin.dll',
+           'openvino_intel_gpu_plugin.dll', 'tbb12.dll', 'tbbbind_2_5.dll', 'tbbmalloc.dll',
+           'tbbmalloc_proxy.dll']
 data = [
     (str(ui / 'demo.html'), 'server/ui'),
     (str(ui / 'demo'), 'server/ui/demo'),
-    (str(root / 'models' / 'pose.pt'), 'models'),
-    (str(root / 'models' / 'ball.pt'), 'models'),
+    (str(libs / 'cache.json'), 'openvino/libs'),
 ]
-for package in ('torch', 'torchvision', 'ultralytics', 'numpy', 'polars', 'opencv-python'):
+for task in ('pose', 'ball'):
+    directory = f'models/{task}_openvino_model'
+    for name in (task + '.xml', task + '.bin', 'desktop.json'):
+        data.append((str(root / directory / name), directory))
+for package in ('openvino', 'numpy', 'opencv-python'):
     data += copy_metadata(package)
 
 a = Analysis(
     [str(scripts / 'desktop.py')],
     pathex=[str(scripts), str(root / 'server' / 'src')],
-    binaries=collect_dynamic_libs('torchvision'),
+    binaries=[(str(libs / name), 'openvino/libs') for name in plugins],
     datas=data,
     hiddenimports=[
         'webview.platforms.winforms', 'webview.platforms.edgechromium', 'clr_loader',
-        'ultralytics.models', 'ultralytics.nn.tasks', 'ultralytics.models.yolo.pose.predict',
-        'ultralytics.models.yolo.detect.predict', '_polars_runtime_32._polars_runtime',
+        'openvino._pyopenvino',
     ],
-    module_collection_mode={'torchvision': 'pyz+py', 'ultralytics': 'pyz+py'},
-    hooksconfig={'matplotlib': {'backends': ['Agg']}},
-    excludes=['imageio_ffmpeg', 'tkinter', 'PyQt5', 'PyQt6', 'PySide6', 'IPython', 'pytest'],
+    excludes=['imageio_ffmpeg', 'tkinter', 'PyQt5', 'PyQt6', 'PySide6', 'IPython', 'pytest',
+              'torch', 'torchvision', 'ultralytics', 'polars', 'matplotlib', 'scipy', 'onnx',
+              'openvino.tools', 'openvino.torch', 'openvino.frontend.pytorch'],
 )
 a.datas.append(('tools/ffmpeg.exe', str(ffmpeg), 'DATA'))
 pyz = PYZ(a.pure)

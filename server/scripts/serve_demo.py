@@ -9,6 +9,11 @@ import re
 import shutil
 from urllib.parse import unquote
 
+if __package__:
+    from .plate_memory import DesktopAPI
+else:
+    from plate_memory import DesktopAPI
+
 
 HOST = '127.0.0.1'
 UI = Path(__file__).resolve().parents[1] / 'ui'
@@ -28,7 +33,7 @@ def chunks(stream, length):
 
 class DemoHandler(BaseHTTPRequestHandler):
     def log_request(self, code='-', size='-'):
-        if self.path not in ('/api/phone/status', '/api/demo/status'):
+        if self.path not in ('/api/phone/status', '/api/demo/status', '/api/inference/status'):
             super().log_request(code, size)
 
     def end_headers(self):
@@ -39,6 +44,9 @@ class DemoHandler(BaseHTTPRequestHandler):
         super().end_headers()
 
     def reply(self, status, **data):
+        self.json_reply(data, status)
+
+    def json_reply(self, data, status):
         body = json.dumps(data, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -58,6 +66,11 @@ class DemoHandler(BaseHTTPRequestHandler):
         if path.startswith(('/api/', '/media/')):
             if self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin', 'none'):
                 return self.reply(403, error='다른 사이트에서 요청할 수 없습니다.')
+            desktop = self.server.desktop
+            if desktop.handles(path):
+                if self.command == 'POST':
+                    return self.json_reply(*desktop.post(path, self.headers, self.rfile))
+                return self.json_reply(*desktop.get(path))
             if path == '/api/demo/status' and self.command == 'GET':
                 return self.status()
             if self.command != 'POST' or path.startswith('/api/'):
@@ -168,12 +181,13 @@ class DemoHandler(BaseHTTPRequestHandler):
             conn.close()
 
 
-def create_server(port=8786, upstream_port=8785, ui=UI):
+def create_server(port=8786, upstream_port=8785, ui=UI, *, plate_memory=None, inference_status=None):
     if port == upstream_port:
         raise ValueError('시연 포트와 판정 서버 포트는 달라야 합니다.')
     server = ThreadingHTTPServer((HOST, port), DemoHandler)
     server.ui = ui.resolve()
     server.upstream_port = upstream_port
+    server.desktop = DesktopAPI(plate_memory, inference_status)
     return server
 
 

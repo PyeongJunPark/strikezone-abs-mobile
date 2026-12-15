@@ -63,13 +63,14 @@ export function upload(file, onProgress) {
   });
 }
 
-export async function submit(config, onProgress) {
+export async function submit(config, onProgress, onAccepted) {
   const { job } = await request('/api/analyze', {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify(config),
   });
   const path = `/api/jobs/${clipId(job)}`;
+  await onAccepted?.();
   for (;;) {
     const state = await request(path);
     if (state.status === 'done') return getResult(job);
@@ -80,6 +81,10 @@ export async function submit(config, onProgress) {
     onProgress?.(state.message || (state.status === 'queued' ? '분석 대기 중' : '영상 분석 중'));
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
+}
+
+export function inferenceStatus() {
+  return request('/api/inference/status', {}, 3500);
 }
 
 export async function phoneStatus() {

@@ -18,6 +18,9 @@ const api = demoOnly ? null : await import('./api.js');
 const calibrationUI = demoOnly ? null : await import('./calibration.js');
 
 const $ = (id) => document.getElementById(id);
+if (desktop) {
+  $('autoHelp').textContent = '같은 스마트폰 연결과 해상도에서 저장한 구도를 사용해 첫 프레임부터 분석해요. 타자가 크게 움직이면 직전의 안정된 자세로 존을 고정해요.';
+}
 const all = (selector) => document.querySelectorAll(selector);
 for (const el of all('[data-icon]')) el.outerHTML = icon(el.dataset.icon);
 let timer,
@@ -235,8 +238,8 @@ async function choose(r) {
 function describe(r) {
   if (r.sample) return r.reason + '. 시연용 사진에 가상의 공 궤적을 그렸어요.';
   const reasons = {
-    missing_stable_stance: '준비 자세를 확인하지 못했어요. 준비 프레임이나 대체 높이를 직접 지정해 주세요.',
-    no_ball_observations: '판정에 사용할 공 궤적을 찾지 못했어요. 투구 시작 프레임과 투수 영역을 확인하세요.',
+    missing_stable_stance: desktop ? '준비 자세를 확인하지 못했어요. 타자 영역이나 대체 높이를 지정해 주세요.' : '준비 자세를 확인하지 못했어요. 준비 프레임이나 대체 높이를 직접 지정해 주세요.',
+    no_ball_observations: desktop ? '공 궤적을 찾지 못했어요. 영상의 첫 6초 안에 투구가 보이는지 확인하세요.' : '판정에 사용할 공 궤적을 찾지 못했어요. 투구 시작 프레임과 투수 영역을 확인하세요.',
     tracking_discontinuity_prediction_unavailable: '공 추적이 끊겨 도착 위치를 추정할 수 없어요.',
     closest_observation_to_receiver: '포수 주변에 가장 가까운 관측 위치를 사용했어요.',
     trajectory_prediction_after_early_loss: '공을 놓친 뒤 궤적과 공의 크기로 도착 위치를 예측했어요.',
@@ -264,6 +267,11 @@ $('details').onclick = () => {
       pose_median: '관절 중앙값',
     };
     pairs.push(['존 높이', zoneOf(r) ? heights[r.zone_session?.height_source] || '미확인' : '미확인']);
+    const stance = r.zone_session;
+    if (desktop && stance?.lock_reason === 'sustained_pose_motion' && stance.stable_frame_range) {
+      const [first, last] = stance.stable_frame_range;
+      pairs.push(['고정한 자세', `F${first}–${last} · 움직임 직전`], ['움직임 감지', `F${stance.motion_start_frame}`]);
+    }
     if (r.confidence)
       pairs.push(['판정 신뢰도', { low: '낮음', medium: '보통', high: '높음' }[r.confidence] || r.confidence]);
     if (r.boundary_hit) pairs.push(['경계 처리', '허용 범위 내 스트라이크']);
@@ -291,9 +299,26 @@ $('details').onclick = () => {
 };
 
 let statusPending = false, statusChecked = false;
+async function updateInference() {
+  const badge = $('compute'), info = $('computeInfo');
+  try {
+    const state = await api.inferenceStatus();
+    const gpu = state.device.startsWith('GPU');
+    const active = Object.keys(state.executed).length > 0;
+    badge.textContent = gpu ? (active ? 'GPU 가속' : 'GPU 준비') : 'CPU';
+    badge.classList.toggle('gpu', gpu);
+    const note = state.fallback ? 'GPU 실행에 실패해 CPU로 전환했어요.' :
+      active ? '최근 모델 실행 장치' : '분석에 사용할 장치';
+    badge.title = info.textContent = `${note} · ${state.name} · ${state.runtime}`;
+    badge.hidden = info.hidden = false;
+  } catch {
+    badge.hidden = info.hidden = true;
+  }
+}
 async function pollPhone() {
   if (demoOnly || statusPending) return;
   statusPending = true;
+  if (desktop) updateInference();
   const wasOnline = online;
   try {
     phone = await api.phoneStatus();
@@ -333,14 +358,14 @@ function updateDesktopLink() {
   $('desktopIP').textContent = phone.host || '';
   if ($('desktopHint').textContent !== hint) $('desktopHint').textContent = hint;
   $('desktopHint').classList.toggle('warning', !!phone.error);
-  const needsSetup = automatic && phone.connected && !calibration.hasPitcher(phone.connection_id);
+  const needsSetup = automatic && phone.connected && !calibration.hasCamera(phone.connection_id);
   $('desktopAuto').classList.toggle('enabled', automatic && !needsSetup);
   $('desktopAutoLabel').textContent = !automatic ? '자동 분석 꺼짐' : needsSetup ? '자동 분석 · 구도 필요' : '자동 분석 켜짐';
   if (mode !== 'real' || current()) return;
   $('emptyTitle').textContent = label;
   $('emptyText').textContent = phone.connected
     ? needsSetup
-      ? '첫 영상을 가져와 홈플레이트와 투수 영역을 표시하고 구도를 저장하세요.'
+      ? '첫 영상에서 홈플레이트 위치를 확인하고 구도를 저장하세요.'
       : '투구 영상이 도착하면 스트라이크존과 공의 궤적을 확인할 수 있어요.'
     : online
       ? '스마트폰 대신 노트북에 저장된 투구 영상으로도 분석할 수 있어요.'
@@ -444,7 +469,7 @@ async function openClip(meta, title) {
 function onUpload(file) {
   return task('영상 업로드 중', async () => openClip(await api.upload(file, progress), file.name));
 }
-async function analyze(config) {
+async function analyze(config, onAccepted) {
   $('busyHelp').textContent = '결과 영상이 생성되면 자동으로 열립니다.';
   progress('분석 대기 중');
   $('waitInfo').hidden = false;
@@ -459,9 +484,10 @@ async function analyze(config) {
   const clock = setInterval(tick, 1000);
   let result;
   try {
-    result = await api.submit(config, progress);
+    result = await api.submit(config, progress, onAccepted);
   } finally {
     clearInterval(clock);
+    if (desktop) updateInference();
   }
   background = false;
   document.querySelector('dialog[open]')?.close();
@@ -472,8 +498,8 @@ async function analyze(config) {
   if (!real.some((r) => r.id === result.id)) real.unshift({ ...result, number: n });
   showResult({ ...result, number: n }, true);
 }
-function onAnalyze(config) {
-  return task('투구 분석 중', () => analyze(config));
+function onAnalyze(config, onAccepted) {
+  return task('투구 분석 중', () => analyze(config, onAccepted));
 }
 async function capture() {
   if (running) return;
@@ -489,7 +515,12 @@ async function capture() {
     const meta = await api.capturePhone();
     await openClip(meta, '스마트폰 촬영 영상');
     const saved = calibration.savedConfig(meta);
-    if (!automatic || !saved?.pitcher_roi) return;
+    if (!automatic || !saved) return;
+    if (desktop) {
+      await analyze({ ...saved, id: meta.id, trigger_frame: 0, trigger_source: 'first_frame', reference_frame: null });
+      return;
+    }
+    if (!saved.pitcher_roi) return;
     progress('투구 시작 후보 확인 중');
     const start = await api.suggestStart(meta, saved);
     if (!Number.isInteger(start?.trigger_frame)) {
@@ -565,10 +596,12 @@ $('auto').onchange = (e) => {
 function updateSettings() {
   if (desktop) updateDesktopLink();
   $('auto').checked = automatic;
-  $('clearSaved').disabled = !calibration.hasSaved();
+  $('clearSaved').disabled = !calibration.hasSaved() && !calibration.hasPlate();
   $('savedInfo').textContent = calibration.hasSaved()
-    ? '이 탭에 구도가 저장돼 있어요. 카메라를 움직였다면 구도를 다시 지정하세요.'
-    : '폰에서 첫 투구를 받은 뒤 영상 분석에서 구도를 저장하세요.';
+    ? '구도가 저장돼 있어요. 카메라를 옮겼다면 초기화하고 홈플레이트를 다시 지정하세요.'
+    : calibration.hasPlate()
+      ? '저장된 홈플레이트는 같은 해상도의 스마트폰 영상에 자동으로 표시돼요. 카메라를 옮겼다면 초기화하세요.'
+      : '스마트폰 영상에서 분석을 시작하거나 구도를 저장하면 홈플레이트 위치를 기억해요.';
   $('modeBtn').textContent = mode === 'sample' ? '실제 영상으로 전환' : '예시 모드로 전환';
   const status = document.createElement('p');
   status.textContent = phone.enabled
@@ -601,8 +634,8 @@ $('edit').onclick = () => {
   $('settings').close();
   go('analysis');
 };
-$('clearSaved').onclick = () => {
-  calibration.clearSaved();
+$('clearSaved').onclick = async () => {
+  await calibration.clearSaved();
   updateSettings();
 };
 $('connection').onclick = $('settingsBtn').onclick = openSettings;

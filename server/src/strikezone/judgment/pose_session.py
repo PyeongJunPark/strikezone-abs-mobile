@@ -96,7 +96,7 @@ class PoseZoneSession:
         self.reference=frame;self.stable_range=[self.samples[0]['frame'],frame]
         return self.snapshot()
 
-    def freeze(self, frame):
+    def freeze(self, frame, *, reason='pitch_start'):
         if self.manual_height is None:
             age_limit=5*self.fps if self.lock_reason=='manual_reference_frame' else (3*self.fps if self.relaxed else (2*self.fps if self.lock_frame is not None else .5*self.fps))
             if self.reference is None or frame-self.reference>age_limit:self.zone=None
@@ -114,7 +114,7 @@ class PoseZoneSession:
                 self.zone=[self.plate_x[0],self.fallback_height[0],self.plate_x[1],self.fallback_height[1]]
                 self.height_source='manual_fallback';self.lock_reason='saved_zone_fallback';self.reference=None
         self.frozen=True
-        if self.lock_reason is None:self.lock_reason='pitch_start' if self.zone else 'no_stable_stance'
+        if self.lock_reason is None:self.lock_reason=reason if self.zone else 'no_stable_stance'
         return self.snapshot()
 
     def snapshot(self):

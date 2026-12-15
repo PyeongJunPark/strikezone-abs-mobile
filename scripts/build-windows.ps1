@@ -11,6 +11,8 @@ try {
             throw "Missing $required. See docs/windows-app.md."
         }
     }
+    & $PythonPath -B -X utf8 server/scripts/export_desktop_models.py
+    if ($LASTEXITCODE -ne 0) { throw 'OpenVINO model export failed.' }
     & $PythonPath -B -X utf8 -m PyInstaller --noconfirm --distpath outputs\windows --workpath outputs\build scripts\desktop.spec
     if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
     $exe = (Resolve-Path -LiteralPath 'outputs\windows\StrikeZone.exe').Path

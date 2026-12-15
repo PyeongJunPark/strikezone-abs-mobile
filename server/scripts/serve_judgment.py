@@ -13,6 +13,11 @@ from urllib.parse import urlparse, parse_qs, unquote
 
 import cv2
 
+if __package__:
+    from .plate_memory import DesktopAPI
+else:
+    from plate_memory import DesktopAPI
+
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from strikezone.judgment.video_pipeline import VideoPipeline, metadata, resolve_plate, validate_config, read_video_frames
 from strikezone.pose.clip_start import select_pitch_start
@@ -50,7 +55,9 @@ DEMO_MIME = {
 }
 
 
-def create_server(args, phone=None, *, demo_ui=None, phone_error=None):
+def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
+                  plate_memory=None, inference_status=None):
+    desktop = DesktopAPI(plate_memory, inference_status)
     root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
     jobs={};pool=ThreadPoolExecutor(max_workers=1);pipeline=None
     if demo_ui is not None:
@@ -66,7 +73,11 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None):
         nonlocal pipeline
         try:
             jobs[job]={'status':'running','message':'모델 준비 중'}
-            if pipeline is None:pipeline=VideoPipeline(args.pose_model,args.ball_model,args.ffmpeg,args.device)
+            if pipeline is None:
+                if getattr(args, 'inference', None) is not None:
+                    pipeline = VideoPipeline.for_desktop(args.inference, args.ffmpeg)
+                else:
+                    pipeline = VideoPipeline(args.pose_model,args.ball_model,args.ffmpeg,args.device)
             def progress(message):jobs[job]={'status':'running','message':message}
             r=pipeline.run(source,config,folder,progress)
             jobs[job]=dict(status='done',preview=r['preview'],reason=r['reason'],zone=r['zone'],position=r['position'],zone_session=r['zone_session'])
@@ -93,7 +104,7 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None):
             return self.reply({'error': '파일 없음'}, 404)
 
         def log_request(self, code='-', size='-'):
-            if self.path != '/api/phone/status' and sys.stderr is not None:
+            if self.path not in ('/api/phone/status', '/api/inference/status') and sys.stderr is not None:
                 super().log_request(code, size)
 
         def reply(self,value,status=200):
@@ -123,9 +134,11 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None):
 
         def do_GET(self):
             parsed=urlparse(self.path);path=parsed.path
+            if (demo_ui is not None or desktop.handles(path)) and not self.local_request():
+                return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
+            if desktop.handles(path):
+                return self.reply(*desktop.get(path))
             if demo_ui is not None:
-                if not self.local_request():
-                    return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
                 if path == '/':
                     return self.file(demo_ui / 'demo.html', 'text/html; charset=utf-8')
                 if path.startswith('/demo/'):
@@ -164,11 +177,14 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None):
             return self.reply({'error':'찾을 수 없음'},404)
 
         def do_POST(self):
-            if demo_ui is not None and not self.local_request():
+            path = self.path.partition('?')[0]
+            if (demo_ui is not None or desktop.handles(path)) and not self.local_request():
                 return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
             with lock:
                 pending.add(self)
             try:
+                if desktop.handles(path):
+                    return self.reply(*desktop.post(path, self.headers, self.rfile))
                 return self.handle_post()
             finally:
                 finished(self)

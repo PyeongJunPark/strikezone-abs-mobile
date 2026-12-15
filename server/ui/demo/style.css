@@ -375,8 +375,20 @@ footer,
 #desktopHint.warning {
   color: #ffca83;
 }
-#desktopAuto {
+#compute {
   margin-left: auto;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 700;
+  color: #cfdaea;
+}
+#compute.gpu {
+  color: var(--mint);
+}
+#compute[hidden] + #desktopAuto {
+  margin-left: auto;
+}
+#desktopAuto {
   padding: 5px 0;
   font-weight: 650;
   white-space: nowrap;

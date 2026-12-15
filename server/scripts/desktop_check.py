@@ -72,8 +72,12 @@ def run_check(port, phone_port, output):
             or clip['bytes'] != len(data) or clip['source'] != 'phone'):
         raise RuntimeError('수신 영상 불일치')
 
-    config = dict(id=clip['id'], trigger_frame=3, plate_points=[[140, 145], [180, 145]],
-                  manual_height=[50, 120])
+    plate = dict(width=clip['width'], height=clip['height'], plate_points=[[140, 145], [180, 145]], plate_corners=None)
+    api('/api/plate-memory', json.dumps(plate).encode())
+    if api('/api/plate-memory') != plate:
+        raise RuntimeError('홈플레이트 저장 정보 불일치')
+    config = dict(id=clip['id'], trigger_frame=0, trigger_source='first_frame', plate_points=plate['plate_points'],
+                  fallback_height=[50, 120])
     job = api('/api/analyze', json.dumps(config).encode())['job']
     deadline = time.monotonic() + 180
     while True:
@@ -91,7 +95,13 @@ def run_check(port, phone_port, output):
     validation = json.loads((output / job / 'validation.json').read_text(encoding='utf-8'))
     if (validation['decoded_frames'] != 7 or validation['expected_frames'] != 7
             or result['track_source'] != 'fresh_model_detection' or result['zone'] is None
+            or result['trigger_frame'] != 0 or result['manual_pitch_start']
             or not any(item['id'] == job and item['preview'] == result['preview']
                        for item in api('/api/history'))):
         raise RuntimeError('분석 결과 영상 또는 판정 기록 불일치')
-    return dict(capture_bytes=clip['bytes'], decoded_frames=7, preview=result['preview'], history=True)
+    inference = api('/api/inference/status')
+    if not all(inference['executed'].get(task) for task in ('pose', 'ball')):
+        raise RuntimeError('두 모델의 실제 실행 장치를 확인하지 못했습니다.')
+    return dict(capture_bytes=clip['bytes'], decoded_frames=7, preview=result['preview'], history=True,
+                plate_memory=True, trigger_frame=result['trigger_frame'],
+                inference=inference)
