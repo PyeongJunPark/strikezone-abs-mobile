@@ -137,7 +137,7 @@ class VideoPipeline:
                                   window_seconds=FIRST_FRAME_SECONDS if first else 4,defer_endpoint=True)
         return flight['track'],detections
 
-    def run(self, source, config, output, progress=lambda value:None, cached_track=None, cached_detections=None):
+    def run(self, source, config, output, progress=lambda value:None, cached_track=None, cached_detections=None, *, on_decision=None):
         source=Path(source);output=Path(output);output.mkdir(parents=True,exist_ok=True)
         meta=metadata(source);calibration=resolve_plate(config,meta);validate_config(config,meta)
         (output/'config.json').write_text(json.dumps(config,indent=2),encoding='utf8')
@@ -225,6 +225,8 @@ class VideoPipeline:
                       frame_read_mode='sequential_decode',selection_mode='manual_batter_roi' if config.get('batter_roi') else 'auto_heuristic',size_measurements=sizes)
         if self.desktop is not None:
             result['inference'] = self.desktop.status()
+        if on_decision is not None:
+            on_decision(result)
         (output/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf8')
         (output/'detections.json').write_text(json.dumps(detections),encoding='utf8')
         self.render(images,poses,states,track,result,points,output,progress,calibration)

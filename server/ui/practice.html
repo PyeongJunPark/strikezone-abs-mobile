@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>STRIKEZONE ABS · 판정 테스트</title>
+  <link rel="icon" href="/demo/mark.svg">
+  <link rel="preload" href="/demo/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/demo/practice.css">
+</head>
+<body>
+  <header>
+    <div class="shell bar">
+      <div class="brand"><img src="/demo/mark.svg" width="43" height="35" alt="">STRIKEZONE <b>ABS</b></div>
+      <h1>판정 테스트</h1>
+      <label class="source">
+        <i data-icon="video"></i>
+        <select id="source" aria-label="연습 영상 선택" disabled><option>영상 불러오는 중</option></select>
+        <i data-icon="chevronDown"></i>
+      </label>
+      <button id="sound" aria-label="판정 음성" aria-pressed="true"></button>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="board" aria-label="투구 영상과 판정">
+      <div class="feed">
+        <div class="card player">
+          <div class="stage">
+            <video muted playsinline preload="auto" id="video" aria-label="투구 영상"></video>
+            <div class="badge"><i></i><strong id="cueName"></strong><span id="state">준비 중</span></div>
+            <div id="load" role="status"><p id="loadMessage">연습 영상을 불러오고 있어요.</p>
+              <button id="reload" hidden><i data-icon="reset"></i>다시 불러오기</button>
+            </div>
+          </div>
+          <div class="controls">
+            <button id="play" aria-label="재생" disabled><i data-icon="play"></i></button>
+            <output id="time" for="seek">00:00</output>
+            <input type="range" id="seek" min="0" max="1" step="any" value="0" aria-label="재생 위치" disabled>
+            <span id="duration">00:00</span>
+            <button id="speed" aria-label="재생 속도 변경" title="재생 속도 변경" disabled>1×</button>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="action" class="primary" aria-keyshortcuts="Space" disabled>
+            <span id="actionText">영상 준비 중</span><kbd>Space</kbd>
+          </button>
+          <button id="retry" aria-keyshortcuts="R" title="현재 투구를 처음부터 다시 재생 (R)" disabled>
+            <i data-icon="reset"></i>다시 시도
+          </button>
+        </div>
+      </div>
+      <aside class="card decision" aria-label="판정 결과">
+        <div class="heading">
+          <h2><i data-icon="target"></i>참고 판정</h2>
+          <span id="tag"></span>
+        </div>
+        <div class="verdict" id="verdict" role="status">판정 대기</div>
+        <div id="zone" aria-hidden="true"></div>
+        <p id="detail"></p>
+        <dl>
+          <div><dt>투구 위치</dt><dd id="position">—</dd></div>
+          <div><dt>판정 소요 시간</dt><dd id="elapsed">—</dd></div>
+        </dl>
+        <div class="replays">
+          <button id="original" aria-haspopup="dialog" disabled><i data-icon="video"></i>원본 보기</button>
+          <button id="analysis" aria-haspopup="dialog" disabled><i data-icon="layers"></i><span id="analysisText">분석 영상</span></button>
+        </div>
+      </aside>
+    </section>
+    <nav class="card pitches" aria-label="투구 선택">
+      <h2><i data-icon="pitch"></i>투구 선택</h2>
+      <button id="prev" aria-label="이전 투구" aria-keyshortcuts="ArrowLeft" title="이전 투구 (←)" disabled><i data-icon="chevronLeft"></i></button>
+      <div id="cues"></div>
+      <button id="next" aria-keyshortcuts="ArrowRight" title="다음 투구 (→)" disabled>다음 투구<i data-icon="chevronRight"></i></button>
+    </nav>
+    <footer>
+      <span><kbd>Space</kbd> 재생 · 포구 직후 판정 <span class="divider"></span><kbd>←</kbd><kbd>→</kbd> 투구 이동</span>
+      <span id="notice">영상 속 홈플레이트와 공의 위치를 추정한 참고 판정입니다.</span>
+    </footer>
+  </main>
+  <dialog id="review" aria-labelledby="reviewTitle">
+    <div class="heading"><h2 id="reviewTitle"></h2><button id="close" aria-label="다시 보기 닫기" autofocus><i data-icon="close"></i></button></div>
+    <video id="replay" muted controls playsinline></video>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <script type="module" src="/demo/practice.js"></script>
+</body>
+</html>

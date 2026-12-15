@@ -90,13 +90,17 @@ def select_host(addresses, requested=None):
     return addresses[0], None
 
 
-def local_server(output, requested_host=None, check=False, *, legacy=False, cpu_only=False):
+def local_server(output, requested_host=None, check=False, *, legacy=False, cpu_only=False, practice=None):
     """In standalone mode the UI and the API share one private HTTP port."""
     from serve_judgment import create_server, PhoneReceiver
     from strikezone.judgment.openvino_backend import DesktopInference
     args = resources(output)
     args.inference = DesktopInference(args.pose_model, args.ball_model, cpu_only=cpu_only)
     args.inference.validate_models()
+    if practice is not None:
+        from practice import Practice
+        args.practice = Practice(practice, args)
+        return create_server(args, demo_ui=UI, inference_status=args.inference.status), None
     phone, error = None, None
     if legacy:
         from legacy_phone import LegacyPhone
@@ -126,11 +130,11 @@ def local_server(output, requested_host=None, check=False, *, legacy=False, cpu_
 
 
 @contextmanager
-def running_server(output, requested_host=None, check=False, *, cpu_only=False):
+def running_server(output, requested_host=None, check=False, *, cpu_only=False, practice=None):
     # Reuse an existing Android socket, but never send inference to its CPU-only server.
-    legacy = not check and not requested_host and compatible_server()
-    server, phone = local_server(output, requested_host, check, legacy=legacy, cpu_only=cpu_only)
-    print('Desktop inference, phone source:', 'legacy' if legacy else 'local')
+    legacy = practice is None and not check and not requested_host and compatible_server()
+    server, phone = local_server(output, requested_host, check, legacy=legacy, cpu_only=cpu_only, practice=practice)
+    print('Desktop inference, phone source:', 'practice' if practice else ('legacy' if legacy else 'local'))
     with server:
         thread = threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True)
         thread.start()
@@ -164,10 +168,14 @@ def single_instance():
 def run_app(folder, options):
     import webview
     check = bool(options.self_test)
-    with running_server(folder / 'judgments', options.phone_host, check, cpu_only=options.cpu) as (server, phone):
+    test = options.practice is not None
+    with running_server(folder / 'judgments', options.phone_host, check, cpu_only=options.cpu,
+                        practice=options.practice) as (server, phone):
         url = f'http://{LOCAL}:{server.server_port}/?desktop=1'
         webview.settings['ALLOW_DOWNLOADS'] = True
-        window = webview.create_window(TITLE, url, width=1366, height=860, min_size=(850, 600),
+        window = webview.create_window(TITLE + (' · Space 테스트' if test else ''), url,
+                                       width=1280 if test else 1366, height=825 if test else 860,
+                                       min_size=(1000, 700) if test else (850, 600),
                                        background_color='#0a1018', hidden=check)
         report = {}
 
@@ -211,8 +219,13 @@ def main():
     parser.add_argument('--phone-host', help='Local Wi-Fi IPv4 address on a multi-adapter laptop')
     parser.add_argument('--cpu', action='store_true', help='Use the OpenVINO CPU device even if a GPU is available')
     parser.add_argument('--self-test', type=Path, metavar='REPORT', help='Run an isolated offline Windows test')
+    parser.add_argument('--practice', type=Path, metavar='MANIFEST', help='Test the 4.5 s buffer using local practice videos')
     options = parser.parse_args()
     home = Path(os.environ['LOCALAPPDATA']) / 'StrikeZoneABS'
+    if options.practice is not None:
+        if options.self_test or options.phone_host:
+            parser.error('--practice is an isolated video source')
+        home = home / 'practice'
     home.mkdir(parents=True, exist_ok=True)
     log = home / ('check.log' if options.self_test else 'desktop.log')
     if sys.stdout is None or sys.stderr is None:
@@ -221,6 +234,10 @@ def main():
         if options.self_test:
             options.self_test = options.self_test.resolve()
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                return run_app(Path(tmp), options)
+        if options.practice is not None:
+            # Recorded videos never share the real receiver, saved plate or pitch history.
+            with tempfile.TemporaryDirectory(dir=home, ignore_cleanup_errors=True) as tmp:
                 return run_app(Path(tmp), options)
         with single_instance() as first:
             if not first:

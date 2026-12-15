@@ -59,6 +59,7 @@ DEMO_MIME = {
 def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                   plate_memory=None, inference_status=None):
     desktop = DesktopAPI(plate_memory, inference_status)
+    practice = getattr(args, 'practice', None)
     root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
     jobs={};pool=ThreadPoolExecutor(max_workers=1);pipeline=None
     if demo_ui is not None:
@@ -69,6 +70,11 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
     def finished(item):
         with lock:
             pending.discard(item)
+
+    def register(future):
+        with lock:
+            pending.add(future)
+        future.add_done_callback(finished)
 
     def run_job(job,source,config,folder):
         nonlocal pipeline
@@ -131,7 +137,7 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                         chunk=f.read(min(1024*1024,remaining))
                         if not chunk:break
                         self.wfile.write(chunk);remaining-=len(chunk)
-                except (BrokenPipeError,ConnectionResetError):pass
+                except ConnectionError:pass  # A player can abandon its range request when seeking.
 
         def do_GET(self):
             parsed=urlparse(self.path);path=parsed.path
@@ -139,9 +145,11 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                 return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
             if desktop.handles(path):
                 return self.reply(*desktop.get(path))
+            if practice and (path == '/api/practice' or path.startswith('/practice/')):
+                return practice.get(self, path)
             if demo_ui is not None:
                 if path == '/':
-                    return self.file(demo_ui / 'demo.html', 'text/html; charset=utf-8')
+                    return self.file(demo_ui / ('practice.html' if practice else 'demo.html'), 'text/html; charset=utf-8')
                 if path.startswith('/demo/'):
                     return self.demo_asset(path[6:])
             ui=Path(__file__).resolve().parents[1]/'ui'
@@ -197,6 +205,12 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                 return self.reply({'error':'다른 사이트의 요청은 허용하지 않습니다.'},403)
             try:
                 length=int(self.headers.get('Content-Length','0'))
+                if practice:
+                    if self.path != '/api/practice':
+                        return self.reply({'error':'테스트 모드에서 지원하지 않는 요청입니다.'},404)
+                    if self.headers.get_content_type() != 'application/json' or not 0 < length <= 1024:
+                        raise ValueError('영상 구간 요청을 확인하세요.')
+                    return self.reply(*practice.submit(json.loads(self.rfile.read(length)), jobs, root, pool, register))
                 if self.path=='/api/phone/capture':
                     if not phone:return self.reply({'error':'스마트폰 수신 모드가 꺼져 있습니다.'},409)
                     if self.headers.get_content_type()!='application/json' or length!=0:
@@ -231,9 +245,7 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                     # Each run has its own directory; recalibration never overwrites a running job.
                     job=uuid.uuid4().hex;folder=root/job;folder.mkdir();jobs[job]={'status':'queued','message':'분석 대기'}
                     future = pool.submit(run_job, job, source, data, folder)
-                    with lock:
-                        pending.add(future)
-                    future.add_done_callback(finished)
+                    register(future)
                     return self.reply({'job':job},202)
                 return self.reply({'error':'찾을 수 없음'},404)
             except (ValueError,KeyError,TypeError,OSError) as exc:return self.reply({'error':str(exc)},400)

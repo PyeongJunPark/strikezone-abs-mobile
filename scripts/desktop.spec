@@ -19,6 +19,7 @@ plugins = ['openvino.dll', 'openvino_ir_frontend.dll', 'openvino_intel_cpu_plugi
            'tbbmalloc_proxy.dll']
 data = [
     (str(ui / 'demo.html'), 'server/ui'),
+    (str(ui / 'practice.html'), 'server/ui'),
     (str(ui / 'demo'), 'server/ui/demo'),
     (str(libs / 'cache.json'), 'openvino/libs'),
 ]
