@@ -63,7 +63,7 @@ export function upload(file, onProgress) {
   });
 }
 
-export async function submit(config, onProgress, onAccepted) {
+export async function submit(config, onProgress, onAccepted, onDecision) {
   const { job } = await request('/api/analyze', {
     method: 'POST',
     headers: jsonHeaders,
@@ -71,15 +71,29 @@ export async function submit(config, onProgress, onAccepted) {
   });
   const path = `/api/jobs/${clipId(job)}`;
   await onAccepted?.();
+  let after = '', announced = false;
+  function announce({ preview }) {
+    if (!announced && preview) {
+      announced = true;
+      onDecision?.({ id: job, preview });
+    }
+  }
   for (;;) {
-    const state = await request(path);
-    if (state.status === 'done') return getResult(job);
+    const state = await request(path + after);
+    announce(state);
+    if (state.status === 'done') {
+      const result = await getResult(job);
+      announce(result); // Older servers may only expose the call in result.json.
+      return result;
+    }
     if (state.status === 'error') throw new Error(state.message || '영상 분석에 실패했습니다.');
     if (!['queued', 'running'].includes(state.status)) {
       throw new Error('분석 요청을 찾을 수 없습니다. 판정 기록을 확인하세요.');
     }
-    onProgress?.(state.message || (state.status === 'queued' ? '분석 대기 중' : '영상 분석 중'));
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (!announced) onProgress?.(state.message || (state.status === 'queued' ? '분석 대기 중' : '영상 분석 중'));
+    // A revision-aware server waits for a change, waking immediately on a call.
+    after = Number.isSafeInteger(state.revision) ? `?after=${state.revision}` : '';
+    if (!after) await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 }
 

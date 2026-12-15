@@ -94,7 +94,7 @@ class DesktopServerTests(unittest.TestCase):
         (self.root / uid / 'upload.mp4').touch()
         started, finish = Event(), Event()
 
-        def blocked(*args):
+        def blocked(*args, on_decision):
             started.set()
             finish.wait(4)
             raise ValueError('mock failure')
@@ -114,6 +114,49 @@ class DesktopServerTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertFalse(self.server.is_busy())
             self.assertEqual(json.loads(self.request('/api/jobs/' + job)[1])['status'], 'error')
+
+    def test_early_call_survives_encoding_and_history_waits_for_validation(self):
+        self.start()
+        uid = 'a' * 32
+        (self.root / uid).mkdir()
+        (self.root / uid / 'upload.mp4').touch()
+        config = dict(id=uid, plate_points=[[80, 80], [105, 80]], trigger_frame=4)
+        result = dict(preview='STRIKE_ESTIMATE', reason='test', zone=None, position=None, zone_session={})
+        encoding, release = Event(), Event()
+
+        def render(source, data, folder, progress, *, on_decision):
+            on_decision(result)
+            (folder / 'result.json').write_text(json.dumps(result), encoding='utf8')
+            progress('결과 영상 인코딩')
+            encoding.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            (folder / 'analysis.mp4').write_bytes(b'video')
+            (folder / 'validation.json').write_text('{}')
+            return result
+
+        with patch.object(web, 'metadata', return_value=dict(width=120, height=100, frames=8, fps=30)), \
+                patch.object(web, 'VideoPipeline') as pipeline:
+            pipeline.return_value.run.side_effect = render
+            job = json.loads(self.request('/api/analyze', 202, data=json.dumps(config))[1])['job']
+            path = '/api/jobs/' + job
+            try:
+                self.assertTrue(encoding.wait(2))
+                state = json.loads(self.request(path)[1])
+                self.assertEqual(state['status'], 'running')
+                self.assertEqual(state['preview'], result['preview'])
+                self.assertEqual(state['message'], '결과 영상 인코딩')
+                self.assertTrue(self.server.is_busy())
+                self.assertEqual(json.loads(self.request('/api/history')[1]), [])
+                self.request(f'/media/{job}/analysis.mp4', 404)
+            finally:
+                release.set()
+            done = json.loads(self.request(f"{path}?after={state['revision']}")[1])
+            self.assertGreater(done['revision'], state['revision'])
+            self.assertEqual(done['status'], 'done')
+            self.assertEqual(done['preview'], result['preview'])
+            self.assertEqual(json.loads(self.request('/api/history')[1])[0]['id'], job)
+            self.assertEqual(self.request(f'/media/{job}/analysis.mp4')[1], b'video')
 
 
 if __name__ == '__main__':

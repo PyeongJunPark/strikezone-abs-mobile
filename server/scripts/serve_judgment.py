@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from threading import Lock
+from threading import Condition, Lock
 import uuid
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -66,6 +66,26 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
         demo_ui = Path(demo_ui).resolve()
     lock = Lock()
     pending = set()
+    changes = Condition()
+
+    def publish(job, **updates):
+        # Replace snapshots atomically. Encoding progress must not erase a call.
+        with changes:
+            previous = jobs.get(job, {})
+            jobs[job] = dict(previous, revision=previous.get('revision', 0) + 1, **updates)
+            changes.notify_all()
+
+    def snapshot(job, query):
+        # A waiting UI wakes up on the very next change, including on_decision.
+        # Clients without a revision (legacy UI and practice) still poll normally.
+        after = parse_qs(query).get('after', [None])[0]
+        with changes:
+            state = jobs.get(job, {'status': 'unknown'})
+            if (state['status'] in ('queued', 'running') and 'revision' in state
+                    and str(state['revision']) == after):
+                changes.wait_for(lambda: jobs[job] is not state, timeout=1)
+                state = jobs[job]
+            return state
 
     def finished(item):
         with lock:
@@ -79,16 +99,25 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
     def run_job(job,source,config,folder):
         nonlocal pipeline
         try:
-            jobs[job]={'status':'running','message':'모델 준비 중'}
+            publish(job, status='running', message='모델 준비 중')
             if pipeline is None:
                 if getattr(args, 'inference', None) is not None:
                     pipeline = VideoPipeline.for_desktop(args.inference, args.ffmpeg)
                 else:
                     pipeline = VideoPipeline(args.pose_model,args.ball_model,args.ffmpeg,args.device)
-            def progress(message):jobs[job]={'status':'running','message':message}
-            r=pipeline.run(source,config,folder,progress)
-            jobs[job]=dict(status='done',preview=r['preview'],reason=r['reason'],zone=r['zone'],position=r['position'],zone_session=r['zone_session'])
-        except Exception as exc:jobs[job]=dict(status='error',message=str(exc))
+            def progress(message):
+                publish(job, message=message)
+
+            def decision(result):
+                # The video is not playable yet. Only publish the call here.
+                publish(job, preview=result['preview'], message='결과 영상 생성 중')
+
+            r = pipeline.run(source, config, folder, progress, on_decision=decision)
+            publish(job, status='done', message='분석 완료', preview=r['preview'], reason=r['reason'],
+                    zone=r['zone'], position=r['position'], zone_session=r['zone_session'])
+        except Exception as exc:
+            message = '판정은 완료했지만 결과 영상을 만들지 못했어요.' if 'preview' in jobs[job] else str(exc)
+            publish(job, status='error', message=message)
 
     class Handler(BaseHTTPRequestHandler):
         def local_request(self):
@@ -179,7 +208,7 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                     body=cv2.imencode('.jpg',im)[1].tobytes();self.send_response(200);self.send_header('Content-Type','image/jpeg');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
                 except (ValueError,KeyError) as exc:return self.reply({'error':str(exc)},400)
             match=re.fullmatch('/api/jobs/([0-9a-f]{32})',path)
-            if match:return self.reply(jobs.get(match[1],{'status':'unknown'}))
+            if match:return self.reply(snapshot(match[1], parsed.query))
             match=re.fullmatch(r'/media/([0-9a-f]{32})/(upload\.mp4|analysis\.mp4|poster\.jpg|result\.json|config\.json)',path)
             if match:
                 uid,name=match.groups();mime='video/mp4' if name.endswith('mp4') else ('image/jpeg' if name.endswith('jpg') else 'application/json');return self.file(root/uid/name,mime)
@@ -243,7 +272,8 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
                         return self.reply(select_pitch_start(source,data.get('pitcher_roi'),data.get('batter_roi')))
                     m=metadata(source);resolve_plate(data,m);validate_config(data,m)
                     # Each run has its own directory; recalibration never overwrites a running job.
-                    job=uuid.uuid4().hex;folder=root/job;folder.mkdir();jobs[job]={'status':'queued','message':'분석 대기'}
+                    job=uuid.uuid4().hex;folder=root/job;folder.mkdir()
+                    publish(job, status='queued', message='분석 대기')
                     future = pool.submit(run_job, job, source, data, folder)
                     register(future)
                     return self.reply({'job':job},202)
@@ -263,7 +293,10 @@ def create_server(args, phone=None, *, demo_ui=None, phone_error=None,
             if phone:phone.close()
             pool.shutdown(wait=True, cancel_futures=True)
 
-    return JudgmentServer(('127.0.0.1',args.port),Handler)
+    server = JudgmentServer(('127.0.0.1',args.port),Handler)
+    if getattr(args, 'warmup', None):
+        pool.submit(args.warmup)
+    return server
 
 
 def main():

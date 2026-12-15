@@ -206,13 +206,13 @@ function renderHistory() {
   }
   if (!filtered.length) emptyLine($('rows'), records.length ? '조건에 맞는 판정이 없어요.' : historyMessage());
 }
-// New judgments and explicit history selections share one call. Startup and
-// background list refreshes only update the view, so they stay silent.
-function showResult(r, animate = false) {
+// History selections and samples speak on opening. A newly analyzed pitch
+// already spoke during analysis, before its replay became available.
+function showResult(r, { animate = false, announce = true } = {}) {
   selected[mode] = r;
   player.load(r);
   go('live');
-  if (voice) umpire.play(tone(r));
+  if (announce && voice) umpire.play(tone(r));
   if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     if (r.sample) player.toggle();
     $('verdict').animate(
@@ -309,9 +309,14 @@ async function updateInference() {
     const state = await api.inferenceStatus();
     const gpu = state.device.startsWith('GPU');
     const active = Object.keys(state.executed).length > 0;
-    badge.textContent = gpu ? (active ? 'GPU 가속' : 'GPU 준비') : 'CPU';
+    const preparing = state.warmup === 'running';
+    badge.textContent = preparing ? (gpu ? 'GPU 준비 중' : 'CPU 준비 중')
+      : gpu ? (active ? 'GPU 가속' : 'GPU 준비') : 'CPU';
     badge.classList.toggle('gpu', gpu);
-    const note = state.fallback ? 'GPU 실행에 실패해 CPU로 전환했어요.' :
+    const note = preparing ? '공과 타자 자세 모델을 미리 준비하고 있어요.' :
+      state.warmup === 'failed' ? '첫 분석에서 모델 준비를 다시 시도해요.' :
+      state.fallback ? 'GPU 실행에 실패해 CPU로 전환했어요.' :
+      state.ball_requests === 2 ? '공 검출 병렬 처리' :
       active ? '최근 모델 실행 장치' : '분석에 사용할 장치';
     badge.title = info.textContent = `${note} · ${state.name} · ${state.runtime}`;
     badge.hidden = info.hidden = false;
@@ -496,7 +501,12 @@ async function analyze(config, onAccepted) {
   const clock = setInterval(tick, 1000);
   let result;
   try {
-    result = await api.submit(config, progress, onAccepted);
+    result = await api.submit(config, progress, onAccepted, (decision) => {
+      if (voice) umpire.play(tone(decision));
+      progress(call(decision));
+      $('busyHelp').textContent = '판정이 끝났어요. 결과 영상이 준비되면 자동으로 열려요.';
+      tick();
+    });
   } finally {
     clearInterval(clock);
     if (desktop) updateInference();
@@ -508,7 +518,7 @@ async function analyze(config, onAccepted) {
   await refreshHistory();
   const n = real.find((r) => r.id === result.id)?.number ?? real.length + 1;
   if (!real.some((r) => r.id === result.id)) real.unshift({ ...result, number: n });
-  showResult({ ...result, number: n }, true);
+  showResult({ ...result, number: n }, { animate: true, announce: false });
 }
 function onAnalyze(config, onAccepted) {
   return task('투구 분석 중', () => analyze(config, onAccepted));
@@ -518,7 +528,7 @@ async function capture() {
   if (mode === 'sample') {
     const next = samplePitch(samples[0].number + 1);
     samples.unshift(next);
-    showResult(next, true);
+    showResult(next, { animate: true });
     return;
   }
   if (!phone.connected) return openSettings();

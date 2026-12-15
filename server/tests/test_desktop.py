@@ -6,7 +6,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -75,6 +75,8 @@ class DesktopTests(unittest.TestCase):
     @patch('desktop.compatible_server', return_value=True)
     def test_reuse_only_shares_phone_and_keeps_local_inference(self, _):
         args, engine = self.fake_resources()
+        plate = dict(width=1080, height=1920, plate_points=[[407, 1510], [481, 1510]], plate_corners=None)
+        (args.output.parent / 'plate.json').write_text(json.dumps(plate), encoding='utf-8')
         with patch('legacy_phone.LegacyPhone') as legacy, patch('serve_judgment.PhoneReceiver') as new:
             legacy.return_value.status.return_value = {'legacy': True, 'connected': True}
             with desktop.running_server(args.output, cpu_only=True) as (server, receiver):
@@ -88,6 +90,60 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(json.loads(self.get(server, '/api/inference/status')),
                                  engine.return_value.status.return_value)
             receiver.close.assert_called_once_with()
+            engine.return_value.warmup.assert_called_once_with(1080, 1920, plate['plate_points'])
+
+    def test_warmup_geometry_respects_corners_and_does_not_save_defaults(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / 'plate.json'
+        default = desktop.warmup_geometry(path)
+        self.assertEqual(default[:2], (1920, 1080))
+        self.assertFalse(path.exists())
+        path.write_bytes(b'{')
+        self.assertEqual(desktop.warmup_geometry(path), default)
+        self.assertEqual(path.read_bytes(), b'{')
+        corners = [[120, 140], [200, 140], [200, 100], [160, 60], [120, 100]]
+        saved = dict(width=320, height=180, plate_points=None, plate_corners=corners)
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        self.assertEqual(desktop.warmup_geometry(path), (320, 180, corners[:2]))
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), saved)
+
+    @patch('desktop.compatible_server', side_effect=AssertionError('practice must stay isolated'))
+    def test_warmup_does_not_block_practice_ui_or_mark_analysis_busy(self, _):
+        args, engine = self.fake_resources()
+        started, release, finished = Event(), Event(), Event()
+
+        def wait_for_ui(*_):
+            started.set()
+            release.wait(5)
+            finished.set()
+
+        engine.return_value.warmup.side_effect = wait_for_ui
+        first = dict(width=1080, height=1920, plate_points=[[471, 1488], [511, 1488]])
+        with patch('practice.Practice') as practice:
+            practice.return_value.sources = [first, dict(width=1920, height=1080)]
+            with desktop.running_server(args.output, practice='fixture.json') as (server, phone):
+                try:
+                    self.assertIsNone(phone)
+                    self.assertTrue(started.wait(3))
+                    self.assertFalse(server.is_busy())
+                    self.assertEqual(json.loads(self.get(server, '/api/inference/status')),
+                                     engine.return_value.status.return_value)
+                    self.assertFalse(finished.is_set())
+                finally:
+                    release.set()
+        engine.return_value.warmup.assert_called_once_with(1080, 1920, first['plate_points'])
+
+    @patch('desktop.traceback.print_exc')
+    def test_warmup_failure_leaves_ordinary_requests_available(self, report):
+        args, engine = self.fake_resources()
+        failed = Event()
+        engine.return_value.warmup.side_effect = RuntimeError('warmup failed')
+        report.side_effect = failed.set
+        with desktop.running_server(args.output, check=True) as (server, _):
+            self.assertTrue(failed.wait(3))
+            self.assertEqual(json.loads(self.get(server, '/api/inference/status')),
+                             engine.return_value.status.return_value)
+            engine.return_value.warmup.assert_called_once_with(320, 180, [[140, 145], [180, 145]])
 
     @patch('desktop.compatible_server', side_effect=AssertionError('no access to live server'))
     def test_isolation_and_close(self, _):

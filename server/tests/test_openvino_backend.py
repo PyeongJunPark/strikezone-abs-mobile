@@ -101,6 +101,77 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(before['executed'], {})
         self.assertEqual(engine.status()['executed'], {'pose': 'GPU.0'})
 
+    def test_async_pair_keeps_order_and_reuses_requests(self):
+        engine = self.engine()
+        events = []
+        def slot(name):
+            request = Mock()
+            request.infer.return_value = self.empty
+            def start(inputs, share_inputs):
+                self.assertTrue(share_inputs)
+                events.append(name + '+')
+                value = inputs[0][0, 0, 0, 0]
+                raw = np.array([640, 80, 80, 40, 0, 0, value, 0], np.float32)
+                request.get_output_tensor.return_value.data = raw.reshape(1, 8, 1)
+            request.start_async.side_effect = start
+            request.wait.side_effect = lambda: events.append(name + '-')
+            return request
+        self.compiled.create_infer_request.side_effect = [slot('A'), slot('B')]
+        values = [168, 102, 204]
+        frames = [np.full_like(self.frame, i) for i in values]
+        result = engine.detect_balls(frames)
+        self.assertEqual([round(row[0][1] * 255) for row in result], values)
+        self.assertEqual(events, ['A+', 'B+', 'A-', 'A+', 'B-', 'A-'])
+        self.assertEqual(self.core.compile_model.call_args.args[2]['NUM_STREAMS'], '2')
+        self.assertEqual(engine.detect_balls([]), [])
+        engine.detect_balls(frames[:1])
+        self.core.compile_model.assert_called_once()
+
+    def test_failed_async_batch_drains_and_retries_entire_group_on_gpu(self):
+        engine = self.engine()
+        a, b = Mock(), Mock()
+        self.compiled.create_infer_request.side_effect = [a, b, self.request]
+        a.wait.side_effect = RuntimeError('driver error')
+        with patch('sys.stderr'):
+            self.assertEqual(engine.detect_balls([self.frame] * 3), [[], [], []])
+        b.wait.assert_called_once()
+        self.assertFalse(engine.parallel)
+        self.assertEqual(self.request.infer.call_count, 3)
+        self.assertEqual([c.args[1] for c in self.core.compile_model.call_args_list], ['GPU.0'] * 2)
+        self.assertNotIn('NUM_STREAMS', self.core.compile_model.call_args.args[2])
+
+    def test_unsupported_streams_then_gpu_failure_falls_back_to_cpu(self):
+        engine = self.engine()
+        self.core.compile_model.side_effect = [RuntimeError('streams'), RuntimeError('device'), self.compiled]
+        with patch('sys.stderr'):
+            self.assertEqual(engine.detect_balls([self.frame] * 2), [[], []])
+        self.assertTrue(engine.status()['fallback'])
+        self.assertEqual(engine.status()['device'], 'CPU')
+        self.assertEqual(self.request.infer.call_count, 2)
+
+    def test_startup_warms_exact_portrait_crops_once(self):
+        engine = self.engine()
+        self.request.get_output_tensor.return_value.data = self.empty[0]
+        self.request.infer.return_value = [np.zeros((1, 56, 1), np.float32)]
+        source = (1080, 1920, [[471, 1488], [511, 1488]])
+        for _ in range(2):
+            engine.warmup(*source)
+        self.assertEqual(engine.status()['warmup'], 'ready')
+        self.assertEqual(engine.status()['ball_requests'], 2)
+        self.assertEqual(self.request.start_async.call_count, 2)
+        self.assertEqual(self.request.infer.call_count, 1)
+        image = np.zeros((1920, 1080, 3), np.uint8)
+        engine.detect_balls([image[848:]] * 2)
+        engine.detect('pose', image[1008:1568, 271:711])
+        self.assertEqual(self.core.compile_model.call_count, 2)
+
+    def test_invalid_warmup_never_prevents_later_inference(self):
+        engine = self.engine(cpu_only=True)
+        with self.assertRaises(ValueError):
+            engine.warmup(999999, 999999, [[10, 50], [60, 50]])
+        self.assertEqual(engine.status()['warmup'], 'failed')
+        self.assertEqual(engine.detect_balls([self.frame]), [[]])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -90,6 +90,24 @@ def select_host(addresses, requested=None):
     return addresses[0], None
 
 
+def warmup_geometry(plate_path, *, check=False, practice=None):
+    """Choose the expected model input sizes without requesting a phone clip."""
+    if practice is not None:
+        source = practice.sources[0]
+        return source['width'], source['height'], source['plate_points']
+    if check:
+        return 320, 180, [[140, 145], [180, 145]]  # desktop_check._clip
+
+    from plate_memory import DesktopAPI, PLATE
+    from strikezone.judgment.video_pipeline import resolve_plate
+    saved, status = DesktopAPI(plate_path, None).get(PLATE)
+    if status == 200 and saved:
+        resolve_plate(saved, saved)
+        return saved['width'], saved['height'], saved['plate_points']
+    # Android encoder default. This placeholder never enters the calibration or a judgment.
+    return 1920, 1080, [[930, 850], [990, 850]]
+
+
 def local_server(output, requested_host=None, check=False, *, legacy=False, cpu_only=False, practice=None):
     """In standalone mode the UI and the API share one private HTTP port."""
     from serve_judgment import create_server, PhoneReceiver
@@ -97,6 +115,17 @@ def local_server(output, requested_host=None, check=False, *, legacy=False, cpu_
     args = resources(output)
     args.inference = DesktopInference(args.pose_model, args.ball_model, cpu_only=cpu_only)
     args.inference.validate_models()
+    plate_path = output.parent / 'plate.json'
+
+    def warmup():
+        try:
+            shape = warmup_geometry(plate_path, check=check, practice=getattr(args, 'practice', None))
+            args.inference.warmup(*shape)
+        except Exception:
+            # Keep the normal on-demand inference path available if initialization failed.
+            traceback.print_exc()
+
+    args.warmup = warmup
     if practice is not None:
         from practice import Practice
         args.practice = Practice(practice, args)
@@ -121,7 +150,7 @@ def local_server(output, requested_host=None, check=False, *, legacy=False, cpu_
             print(exc, file=sys.stderr)
     try:
         return create_server(args, phone, demo_ui=UI, phone_error=error,
-                             plate_memory=output.parent / 'plate.json',
+                             plate_memory=plate_path,
                              inference_status=args.inference.status), phone
     except BaseException:
         if phone:

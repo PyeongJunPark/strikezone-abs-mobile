@@ -122,6 +122,8 @@ def run_check(port, phone_port, output):
                        for item in api('/api/history'))):
         raise RuntimeError('분석 결과 영상 또는 판정 기록 불일치')
     inference = api('/api/inference/status')
+    if inference.get('warmup') != 'ready':
+        raise RuntimeError('시작 시 모델 준비 실패')
     if not all(inference['executed'].get(task) for task in ('pose', 'ball')):
         raise RuntimeError('두 모델의 실제 실행 장치를 확인하지 못했습니다.')
     return dict(capture_bytes=clip['bytes'], decoded_frames=7, preview=result['preview'], history=True,

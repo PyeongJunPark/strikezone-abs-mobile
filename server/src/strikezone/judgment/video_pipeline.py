@@ -87,6 +87,21 @@ def validate_config(config, meta):
     if fallback is not None and (len(fallback)!=2 or not all(type(v) in (int,float) and math.isfinite(v) for v in fallback) or not 0<=fallback[0]<fallback[1]<h):raise ValueError('대체 존 높이 범위 오류')
 
 
+def plate_geometry(points):
+    left, right = sorted(points, key=lambda p: p[0])
+    return left[0], right[0], (left[1] + right[1]) / 2
+
+
+def input_crops(w, h, plate):
+    """Share the exact inference geometry between startup and a real pitch."""
+    left, right, py = plate
+    pw = right - left
+    ball_top = max(0, int(py - 16 * pw)) if h > w else 0
+    pose = (max(0, int(left - 5 * pw)), max(0, int(py - 12 * pw)),
+            min(w, int(right + 5 * pw)), min(h, int(py + 2 * pw)))
+    return ball_top, pose
+
+
 class VideoPipeline:
     def __init__(self, pose_model, ball_model, ffmpeg, device='cpu'):
         self.desktop = None
@@ -103,8 +118,7 @@ class VideoPipeline:
 
     def ball_boxes(self, frames):
         if self.desktop is not None:
-            for frame in frames:
-                yield self.desktop.detect('ball', frame)
+            yield from self.desktop.detect_balls(frames)
             return
         predictions = self.ball.predict(frames, imgsz=1280, conf=.08, classes=[2], device=self.device, verbose=False)
         for pred in predictions:
@@ -116,7 +130,7 @@ class VideoPipeline:
         pw=right-left
         detections=[]
         # Remove mostly empty sky in portrait clips. Restore original coordinates.
-        ball_top=max(0,int(py-16*pw)) if h>w else 0
+        ball_top, _ = input_crops(w, h, plate)
         for begin in range(trigger,stop,8):
             inds=list(range(begin,min(stop,begin+8)))
             predictions=self.ball_boxes([images[f][ball_top:] for f in inds])
@@ -146,8 +160,9 @@ class VideoPipeline:
         start=max(0,trigger-round(2*fps));stop=min(meta['frames'],trigger+round((FIRST_FRAME_SECONDS if first else 4)*fps))
         if config.get('reference_frame') is not None:start=min(start,config['reference_frame'])
         images=read_video_frames(source,start,stop)
-        points=sorted(config['plate_points'],key=lambda p:p[0]);left,right=points[0][0],points[1][0];pw=right-left;py=sum(p[1] for p in points)/2
-        crop=[max(0,int(left-5*pw)),max(0,int(py-12*pw)),min(w,int(right+5*pw)),min(h,int(py+2*pw))]
+        points=sorted(config['plate_points'],key=lambda p:p[0])
+        left,right,py=plate_geometry(points);pw=right-left
+        _, crop = input_crops(w, h, (left, right, py))
         selector=BatterSelector();session=PoseZoneSession([left,right],fps,config.get('manual_height'),relaxed=True,fallback_height=config.get('fallback_height'))
         track=[];detections=[];sizes=[]
         if cached_track is not None:
