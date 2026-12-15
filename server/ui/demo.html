@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>STRIKEZONE ABS · 투구 판정</title>
+  <link rel="icon" href="./demo/mark.svg">
+  <link rel="preload" href="./demo/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./demo/style.css">
+  <link rel="stylesheet" href="./demo/calibration.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <a class="wordmark" href="#live" aria-label="스트라이크존 홈"><img src="./demo/mark.svg" width="45" height="36" alt="">STRIKEZONE <b>ABS</b></a>
+    <nav aria-label="메인 메뉴">
+      <a href="#live" data-tab="live"><i data-icon="live"></i>실시간 판정</a>
+      <a href="#analysis" data-tab="analysis" data-local><i data-icon="video"></i>영상 분석</a>
+      <a href="#records" data-tab="records"><i data-icon="history"></i>판정 기록</a>
+    </nav>
+    <div class="tools">
+      <button class="connection" id="connection" title="연결 정보 및 모드 변경" data-local><i data-icon="phone"></i><span id="connectionLabel">스마트폰 대기</span><i class="light"></i></button>
+      <button class="connection" id="guideBtn" aria-haspopup="dialog" data-public><i data-icon="info"></i>시연 안내</button>
+      <button id="sound" class="tool" aria-label="음성 출력 켜기" title="음성 출력 켜기"></button>
+      <button id="settingsBtn" class="tool" aria-label="설정" title="설정" data-local><i data-icon="settings"></i></button>
+    </div>
+  </div>
+</header>
+<main>
+  <section id="live" aria-label="실시간 판정">
+    <div class="section-header">
+      <h1 class="page-title">실시간 판정</h1>
+      <span class="sample-caption" data-public><i data-icon="demo"></i>가상 투구 데이터</span>
+      <div class="seg" aria-label="판정 모드" data-local>
+        <button data-mode="sample"><i data-icon="demo"></i>예시 모드</button>
+        <button data-mode="real"><i data-icon="phone"></i>실제 영상</button>
+      </div>
+    </div>
+    <div class="board">
+      <div class="feed">
+        <div id="player" class="card">
+          <div id="sampleScene">
+            <img src="./demo/field.png" alt="야구장 시연용 합성 장면" draggable="false" fetchpriority="high">
+            <svg id="trajectory" viewBox="0 0 1672 941" aria-hidden="true"></svg>
+          </div>
+          <video hidden playsinline preload="metadata" id="video"></video>
+          <div id="empty" hidden>
+            <i data-icon="scan"></i><h2 id="emptyTitle"></h2><p id="emptyText"></p><a href="#analysis" class="secondary"><i data-icon="upload"></i>영상 업로드</a>
+          </div>
+          <div class="screen-top" id="screenTop">
+            <span class="screen-label"><i class="light"></i><span id="sourceLabel">예시 리플레이</span></span>
+            <button id="overlay" aria-pressed="true" title="예시 궤적 및 존 표시"><i data-icon="layers"></i>분석 표시</button>
+            <a id="saveVideo" class="glass" download hidden><i data-icon="download"></i>영상 저장</a>
+          </div>
+          <div class="control-bar" id="controls">
+            <input type="range" id="seek" aria-label="재생 위치" min="0" max="1000" value="800">
+            <div class="bottom-line">
+              <button id="play" aria-label="재생"></button>
+              <button id="prevFrame" aria-label="이전 프레임" title="이전 프레임"><i data-icon="back"></i></button>
+              <button id="nextFrame" aria-label="다음 프레임" title="다음 프레임"><i data-icon="next"></i></button>
+              <span class="clock"><strong id="elapsed"></strong> / <span id="duration"></span></span>
+              <div class="speeds"><button data-rate=".25">0.25×</button><button data-rate=".5">0.5×</button><button data-rate="1">1×</button></div>
+              <button id="fullscreen" aria-label="전체 화면" title="전체 화면"><i data-icon="expand"></i></button>
+            </div>
+          </div>
+        </div>
+        <button class="primary action" id="capture"><i data-icon="pitch"></i><span id="captureText">다음 투구 시연</span><kbd>Space</kbd></button>
+      </div>
+      <aside id="decision" class="card" aria-label="판정 결과">
+        <div class="panel-head"><h2><i data-icon="target"></i>판정 결과</h2><span class="number" id="pitchNo"></span></div>
+        <div class="decision-body">
+          <div class="verdict" aria-live="polite"><span id="verdict"></span></div>
+          <div class="chart" id="zone"></div>
+        </div>
+        <div class="metrics">
+          <div><span>투구 위치</span><strong id="location"></strong></div>
+          <div><span>판정 근거</span><strong id="evidence"></strong></div>
+        </div>
+        <button id="details"><i data-icon="info"></i><span id="detailLabel">상세 정보</span><i data-icon="chevronRight"></i></button>
+      </aside>
+    </div>
+    <section class="recent card">
+      <div class="panel-head"><h2><i data-icon="history"></i>최근 투구</h2>
+        <a href="#records" class="more">전체 기록<i data-icon="chevronRight"></i></a>
+      </div>
+      <div id="latest"></div>
+    </section>
+  </section>
+  <section id="analysis" hidden></section>
+  <section id="records" hidden>
+    <div class="section-header"><h1 class="page-title">판정 기록</h1>
+      <span class="sample-caption" data-public><i data-icon="demo"></i>가상 투구 데이터</span>
+      <div class="seg" data-local><button data-mode="sample">예시 모드</button><button data-mode="real">실제 영상</button></div>
+    </div>
+    <div class="records-grid">
+      <div class="card cumulative"><div class="panel-head"><h2><i data-icon="grid"></i>투구 분포</h2></div><div class="chart" id="scatter"></div><p class="muted">각 투구의 존을 기준으로 위치를 맞췄어요.</p></div>
+      <div class="record-list">
+        <div id="stats" class="card"></div>
+        <div class="card log">
+          <div class="panel-head"><h2 id="logTitle">투구 목록</h2><button id="refresh" class="more"><i data-icon="reset"></i>새로고침</button></div>
+          <div class="filters" id="filters"></div><div id="rows"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <footer><span id="notice"></span><span>STRIKEZONE <b>ABS</b></span></footer>
+</main>
+<dialog id="guide" aria-labelledby="guideTitle">
+  <div class="panel-head"><h2 id="guideTitle"><i data-icon="info"></i>시연 안내</h2><button class="tool" data-close aria-label="안내 닫기"><i data-icon="close"></i></button></div>
+  <div class="dialog-body">
+    <h3>투구와 판정 확인하기</h3>
+    <p>‘다음 투구 시연’을 누르거나 스페이스바를 눌러 보세요. 가상의 공이 이동하고 판정 결과에 공의 위치가 표시돼요. 공을 끝까지 추적하지 못한 예시에서는 ‘판단 불가’가 표시돼요.</p>
+    <h3>다시 보기</h3>
+    <p>최근 투구에서 원하는 공을 골라 재생해 보세요. 재생 속도를 바꾸거나 ‘분석 표시’를 꺼서 궤적을 숨길 수 있어요. ‘판정 기록’에서 전체 투구 위치와 스트라이크율을 확인할 수 있어요.</p>
+    <hr>
+    <h3>실제 영상 분석은 어떻게 하나요?</h3>
+    <p>이 페이지는 합성 이미지와 가상 투구로 동작해요. 스마트폰 연결과 영상 업로드, 공 추적은 판정 서버를 실행한 노트북에서 사용할 수 있어요.</p>
+    <button class="primary" data-close>확인</button>
+  </div>
+</dialog>
+<dialog id="settings">
+  <div class="panel-head"><h2><i data-icon="settings"></i>설정</h2><button class="tool" data-close aria-label="설정 닫기"><i data-icon="close"></i></button></div>
+  <div class="dialog-body">
+    <h3>스마트폰 연결</h3>
+    <div class="status-detail" id="phoneInfo"></div>
+    <button id="modeBtn" class="secondary">실제 영상으로 전환</button>
+    <hr>
+    <label class="option">판정 음성 안내<input id="voice" type="checkbox" role="switch"></label>
+    <label class="option">다음 투구 자동 분석<input id="auto" type="checkbox" role="switch"></label>
+    <p class="muted">같은 스마트폰 연결과 해상도에서 저장한 구도를 사용해요. 투수 영역에서 시작 후보를 찾으면 분석을 시작하고, 찾지 못하면 직접 확인할 수 있어요.</p>
+    <hr>
+    <h3>고정 카메라 보정</h3>
+    <p id="savedInfo" class="muted"></p>
+    <div class="button-row"><button class="secondary" id="clearSaved">보정 초기화</button><button class="secondary" id="edit">영상 분석 열기<i data-icon="arrowRight"></i></button></div>
+  </div>
+</dialog>
+<dialog id="detailDialog">
+  <div class="panel-head"><h2><i data-icon="target"></i>판정 상세 정보</h2><button class="tool" data-close aria-label="닫기"><i data-icon="close"></i></button></div>
+  <div class="dialog-body"><div id="detailBody"></div><a id="json" class="secondary" target="_blank" rel="noopener">근거 JSON 열기<i data-icon="arrowRight"></i></a></div>
+</dialog>
+<div id="busy" hidden>
+  <div class="card">
+    <div class="spinner"></div>
+    <h2 id="progress" role="status"></h2>
+    <p id="busyHelp"></p>
+    <div id="waitInfo" hidden>
+      <div id="stageMeter" hidden><progress id="meter" max="1"></progress></div>
+      <span id="timer"></span>
+      <button id="viewRecords" class="secondary"><i data-icon="history"></i>기다리며 기록 보기</button>
+    </div>
+  </div>
+</div>
+<button id="restoreWait" hidden><i class="light"></i><span></span><i data-icon="expand"></i></button>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="./demo/app.js"></script>
+</body>
+</html>
